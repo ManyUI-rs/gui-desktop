@@ -407,6 +407,8 @@ fn tiles_are_a_list_holding_the_selected_tile() {
     assert_eq!(tile.role(), AkRole::ListItem);
     assert_eq!(tile.label(), Some("docs, 12 MB, 40 %"));
     assert_eq!(tile.is_selected(), Some(true));
+    // The detail is in the name: not said twice as a description.
+    assert_eq!(tile.description(), None);
     assert!(tile.supports_action(Action::Click));
 }
 

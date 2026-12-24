@@ -225,6 +225,8 @@ fn map_node(node: &AccessNode) -> Node {
             (Role::ColumnHeader, "descending") => {
                 out.set_sort_direction(SortDirection::Descending);
             }
+            // A tile's detail is already in its name: said once.
+            _ if node.name.contains(description.as_str()) => {}
             _ => out.set_description(description.clone()),
         }
     }
