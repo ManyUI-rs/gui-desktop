@@ -49,8 +49,10 @@
 //! `PrivateView` is ever taken: a compositor copies client buffers, so the
 //! wiping guarantees of MUI-050 cannot hold in a window. A frame the
 //! renderer cannot draw whole is refused ([`DrawError::Refused`]): among
-//! others text with a character the embedded Noto Sans has no glyph for
-//! (CJK, emoji), anywhere in the frame.
+//! others, by default, text with a character the embedded Noto Sans has no
+//! glyph for (CJK, emoji), anywhere in the frame. A host showing arbitrary
+//! names opts in to drawing such characters as U+FFFD
+//! ([`Surface::set_missing_glyphs`] with [`MissingGlyphs::Replace`]).
 //!
 //! # Not yet
 //!
@@ -81,6 +83,8 @@ pub use surface::{
 };
 pub use theme::{contrast, text_on, Scheme, Theme};
 pub use window::{run, Application, Control, RunError, WindowOptions};
+
+pub use manyui_raster::MissingGlyphs;
 
 /// The documents and labels.
 pub use manyui_core;

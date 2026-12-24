@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `manyui-raster` pinned at `183139c`: trees, tables and tiles are drawn
+- `manyui-raster` pinned at `49c18fa`: trees, tables and tiles are drawn
   instead of refused.
 
 ### Added
@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a table and Backspace on tiles go to the focused collection;
   `Surface::focused_item`, `focused_collection`, `pointed_item` and
   `tiles_size`. Activation only on a focus a presented frame drew in view.
+- `Surface::set_missing_glyphs` and `MissingGlyphs`: refuse a frame with a
+  character the font cannot draw (the default), or draw it as U+FFFD.
 - `Surface::set_footnote`: a public line under every screen shown, in the
   document's footer (`FOOTNOTE_ID`).
 - `Surface::copy_text` and the `Clipboard` trait; `SystemClipboard` on

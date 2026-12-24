@@ -18,12 +18,13 @@ tables and tiles.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`183139c`) refuses a frame
-  holding a character its embedded Noto Sans cannot draw (CJK, emoji, …),
-  right-to-left text or a control character, anywhere: a row, a header, a
-  tile label. The window then shows its background and the application is
-  told (`Application::draw_failed`). Arbitrary names (files, hosts) can hit
-  this.
+- **Whole frames or nothing.** `manyui-raster` (`49c18fa`) refuses a frame
+  holding right-to-left text or a control character anywhere (a row, a
+  header, a tile label), and by default one holding a character its
+  embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
+  background and the application is told (`Application::draw_failed`). A
+  host showing arbitrary names (files, hosts) opts in to drawing such
+  characters as U+FFFD: `Surface::set_missing_glyphs(MissingGlyphs::Replace)`.
 
 ## Trees, tables and tiles
 

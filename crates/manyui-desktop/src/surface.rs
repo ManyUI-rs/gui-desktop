@@ -19,8 +19,8 @@
 
 use manyui_core::{Document, ItemIntent, Labels, Select, Widget};
 use manyui_raster::{
-    Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer, PixelRect,
-    RasterKey, RasterOutcome, Scale, Target, Targets,
+    Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
+    MissingGlyphs, PixelRect, RasterKey, RasterOutcome, Scale, Target, Targets,
 };
 
 use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
@@ -192,6 +192,7 @@ pub struct Surface {
     /// The host's line under every screen shown, if any.
     footnote: Option<String>,
     clipboard: Option<Box<dyn Clipboard>>,
+    missing_glyphs: MissingGlyphs,
 }
 
 impl std::fmt::Debug for Surface {
@@ -231,6 +232,7 @@ impl Surface {
             redraw: true,
             footnote: None,
             clipboard: None,
+            missing_glyphs: MissingGlyphs::Refuse,
         })
     }
 
@@ -329,6 +331,28 @@ impl Surface {
         }
         let clipboard = self.clipboard.as_mut().ok_or(CopyError::Unavailable)?;
         clipboard.set_text(text).map_err(|_| CopyError::Failed)
+    }
+
+    /// What the renderer does with a character the embedded Noto Sans
+    /// cannot draw (CJK, emoji, ...): refuse the whole frame
+    /// ([`MissingGlyphs::Refuse`], the default), or draw it as one U+FFFD
+    /// ([`MissingGlyphs::Replace`]), for hosts showing arbitrary names such
+    /// as file names. Right-to-left and control characters are refused
+    /// either way. Kept for every canvas; the next frame uses it.
+    pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
+        if missing != self.missing_glyphs {
+            self.missing_glyphs = missing;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_missing_glyphs(missing);
+            }
+            self.redraw = true;
+        }
+    }
+
+    /// What the renderer does with a character the font cannot draw.
+    #[must_use]
+    pub fn missing_glyphs(&self) -> MissingGlyphs {
+        self.missing_glyphs
     }
 
     /// The canvas, XRGB8888, row-major: the last frame drawn. For headless
@@ -758,6 +782,9 @@ impl Surface {
             )
             .ok()
         });
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_missing_glyphs(self.missing_glyphs);
+        }
         self.history.reset();
         self.shown = None;
         let size = self.size();

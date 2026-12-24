@@ -709,7 +709,7 @@ dependencies = [
 [[package]]
 name = "manyui-raster"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=183139ce8c5d05e53c7201c381c02af1eceb8238#183139ce8c5d05e53c7201c381c02af1eceb8238"
+source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=49c18fa41f34cdc6820d128eb74572e15f1a8625#49c18fa41f34cdc6820d128eb74572e15f1a8625"
 dependencies = [
  "manyui-core",
  "manyui-gate",

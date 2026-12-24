@@ -377,6 +377,45 @@ fn the_footnote_stays_under_every_screen_shown_after_it() {
     assert!(surface.document().unwrap().footer().is_empty());
 }
 
+#[test]
+fn missing_glyphs_refuse_by_default_and_are_replaced_on_request() {
+    let names = Document::new(
+        "names".into(),
+        "Names".into(),
+        group(vec![Widget::Tree {
+            id: "tree".into(),
+            columns: vec![column("Name")],
+            rows: vec![TreeRow {
+                id: "n1".into(),
+                depth: 0,
+                expandable: false,
+                expanded: false,
+                cells: vec!["写真.jpg".into()],
+            }],
+            window: None,
+            ancestors: Vec::new(),
+            focused: None,
+        }]),
+    )
+    .unwrap();
+    let mut surface = Surface::new(Theme::default()).unwrap();
+    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Refuse);
+    surface.resize(800, 600, 1.0);
+    surface.show(names).unwrap();
+    assert_eq!(
+        surface.draw(&Labels::english()),
+        Err(DrawError::Refused(manyui_raster::DrawError::MissingGlyph))
+    );
+    surface.set_missing_glyphs(MissingGlyphs::Replace);
+    assert!(surface.needs_redraw());
+    surface.draw(&Labels::english()).unwrap();
+    // Kept for every new canvas.
+    surface.resize(1024, 768, 1.0);
+    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Replace);
+    surface.draw(&Labels::english()).unwrap();
+    assert_eq!(surface.present(&mut Memory::new(2)), Ok(Presented::Frame));
+}
+
 #[derive(Clone, Default)]
 struct Shared(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
 
