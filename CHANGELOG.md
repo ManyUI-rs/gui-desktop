@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `main` `8bc3d11`, and `manyui-core` /
+  `manyui-gate` at `manyui-rs` `main` `ccb18aa`, the revision that raster
+  uses (one `manyui-core` per build). Drawing areas (`Widget::Drawing`,
+  MUI-055) are drawn and given to assistive technology as an AccessKit
+  `Canvas`, named with their name and described by the host's text
+  equivalent. `Theme`'s accent now also colours the links
+  (`Scheme::link`); the renderer keeps it as a fill and mark from 3:1
+  against the background and the surface (was 4.5:1, as links were drawn
+  in it) and as the links' colour from 4.5:1, and puts the scheme's own
+  colour in place of either below that.
 - `manyui-raster` pinned at `1498ed0` (`feat/accessibility`): trees,
   tables and tiles are drawn instead of refused, and each frame comes with
   its accessibility tree.

@@ -29,10 +29,11 @@ pub enum Scheme {
 pub struct Theme {
     /// Light text on dark backgrounds.
     pub dark: bool,
-    /// The focus's background; `None` for the scheme's own blue. The text
-    /// on it is black or white, whichever contrasts more. An accent that
-    /// fails the renderer's contrast check (links are text in the accent)
-    /// is replaced by the scheme's own.
+    /// The focus's background, the marks and the links; `None` for the
+    /// scheme's own blue. The text on it is black or white, whichever
+    /// contrasts more. The renderer's check keeps it as a fill and mark
+    /// from 3:1 against the background and the surface, and as the links'
+    /// colour from 4.5:1; below, each is replaced by the scheme's own.
     pub accent: Option<Rgb>,
 }
 
@@ -59,6 +60,7 @@ impl Theme {
             colours.accent = accent;
             colours.on_accent = text_on(accent);
             colours.focus = accent;
+            colours.link = accent;
         }
         colours
     }
@@ -137,5 +139,36 @@ mod tests {
         let checked = themed.scheme.accessible();
         assert!(checked.passes());
         assert_eq!(checked.accent, Colours::light().accent);
+    }
+
+    #[test]
+    fn links_take_the_accent_and_a_mark_needs_only_three_to_one() {
+        // A passing accent colours the links too.
+        let accent = Rgb(120, 0, 120);
+        let themed = Theme {
+            dark: false,
+            accent: Some(accent),
+        }
+        .colours();
+        assert_eq!(themed.link, accent);
+        assert_eq!(themed.accessible().link, accent);
+        // An accent between 3:1 and 4.5:1 on the background and the
+        // surface is a mark the renderer keeps, while links, which are
+        // text, fall back to the scheme's own.
+        let light = Colours::light();
+        let mark = Rgb(48, 128, 208);
+        for background in [light.background, light.surface] {
+            let ratio = contrast(mark, background);
+            assert!((3.0..4.5).contains(&ratio), "{ratio}");
+        }
+        let checked = Theme {
+            dark: false,
+            accent: Some(mark),
+        }
+        .colours()
+        .accessible();
+        assert_eq!((checked.accent, checked.focus), (mark, mark));
+        assert_eq!(checked.link, light.link);
+        assert!(checked.passes());
     }
 }

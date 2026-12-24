@@ -461,3 +461,26 @@ fn tree_rows_say_their_state_and_level_in_the_description_too() {
     let (_, tree) = node(&update, &bridge, "widget:tree");
     assert_eq!(tree.description(), None);
 }
+
+#[test]
+fn a_drawing_area_is_a_canvas_with_its_text_equivalent() {
+    let surface = presented(
+        Document::new(
+            "pen".into(),
+            "Pen".into(),
+            Widget::Drawing {
+                id: "pad".into(),
+                name: "Test area".into(),
+                text: "No stroke".into(),
+                strokes: Vec::new(),
+            },
+        )
+        .unwrap(),
+    );
+    let mut bridge = AccessBridge::new("App");
+    let update = bridge.update(surface.accessibility());
+    let (_, pad) = node(&update, &bridge, "widget:pad");
+    assert_eq!(pad.role(), AkRole::Canvas);
+    assert_eq!(pad.label(), Some("Test area"));
+    assert_eq!(pad.description(), Some("No stroke"));
+}

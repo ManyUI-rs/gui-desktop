@@ -251,6 +251,7 @@ pub fn role(role: Role) -> AkRole {
         Role::Cell => AkRole::Cell,
         Role::ColumnHeader => AkRole::ColumnHeader,
         Role::Tiles => AkRole::List,
+        Role::Drawing => AkRole::Canvas,
         // Role is non-exhaustive: text, and anything newer, is read as text.
         _ => AkRole::Label,
     }

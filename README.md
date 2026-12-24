@@ -18,7 +18,7 @@ tables and tiles, and assistive technology through AccessKit.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`1498ed0`) refuses a frame
+- **Whole frames or nothing.** `manyui-raster` (`8bc3d11`) refuses a frame
   holding right-to-left text or a control character anywhere (a row, a
   header, a tile label), and by default one holding a character its
   embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
@@ -42,7 +42,8 @@ window alone, named by its title, while the background is shown.
   their rows (level, position in set, expanded, selected), tables (row and
   column counts), header rows, column headers (sort direction), rows and
   cells, tiles (a list holding the selected tile, named with its label and
-  detail).
+  detail), drawing areas (canvas, named with their name and described by
+  the host's text equivalent, MUI-055).
 - AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21) passes on
   neither a tree row's expanded state nor its level, nor Expand and
   Collapse actions (only click, focus and scroll). The bridge keeps the
@@ -111,7 +112,10 @@ a navigation key are ignored: a held Enter never activates the next screen.
 ## Theme and scale
 
 The application supplies light or dark and the accent (`Theme`); the
-backend reads no desktop setting. The canvas is the window's physical size;
+backend reads no desktop setting. The accent fills the focus and marks and
+colours the links: `manyui-raster` keeps it as a fill and mark from 3:1
+against the background and the surface, and in links from 4.5:1, and puts
+the scheme's own colour in its place otherwise. The canvas is the window's physical size;
 the scale factor chooses the renderer's text scale (1, 1.25, 1.5 or 2).
 
 ## What it does not do
