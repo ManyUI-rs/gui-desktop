@@ -136,6 +136,9 @@ impl std::error::Error for RunError {}
 pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError> {
     let mut surface = Surface::new(options.theme).map_err(|_| RunError::Font)?;
     surface.set_product(options.product.clone());
+    // Opened on the first copy only.
+    #[cfg(feature = "clipboard")]
+    surface.set_clipboard(Some(Box::new(crate::clipboard::SystemClipboard::new())));
     let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut handler = Handler {

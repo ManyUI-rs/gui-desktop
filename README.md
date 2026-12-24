@@ -9,7 +9,8 @@ Design: `specification-gui-desktop/architecture/desktop-backend.md`.
 
 ## Status
 
-Stage 3, first part: the window, presentation, keyboard and pointer.
+Stage 3: the window, presentation, keyboard and pointer, and trees,
+tables and tiles.
 
 - **Not yet exposed to assistive technology.** Screen readers see nothing
   of the window. AccessKit is stage 5 of the design; until then, do not use
@@ -17,8 +18,35 @@ Stage 3, first part: the window, presentation, keyboard and pointer.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- Trees, tables and tiles are refused by `manyui-raster` at the pinned
-  revision (`3244c40`); the host falls back to another renderer.
+- **Whole frames or nothing.** `manyui-raster` (`183139c`) refuses a frame
+  holding a character its embedded Noto Sans cannot draw (CJK, emoji, …),
+  right-to-left text or a control character, anywhere: a row, a header, a
+  tile label. The window then shows its background and the application is
+  told (`Application::draw_failed`). Arbitrary names (files, hosts) can hit
+  this.
+
+## Trees, tables and tiles
+
+`manyui-raster` draws them and its controller keeps one focus per tree,
+table or tiles (MUI-024 to MUI-031). Keys and clicks on them give
+`Input::Intent`, already checked against the document shown; the
+application checks it again and decides. Activation, toggles, sorting and
+zooming out act only on a focus that a presented frame drew whole and in
+view. While one has the focus it also takes Left and Right, `s` and `S` on
+a table, and Backspace on tiles; elsewhere these are the application's
+(`Input::Key`). `Surface::focused_item`, `focused_collection` and
+`pointed_item` name what has the focus and what is under the pointer;
+`Surface::tiles_size` is the area to lay tiles out for.
+
+## Footnote and clipboard
+
+`Surface::set_footnote` adds a line of public text under the footer of every
+screen shown after it (the application's keys, say), in place while the body
+scrolls. `Surface::copy_text` copies one line of public text (no control or
+bidirectional formatting character) to the system clipboard: `arboard`
+(MIT OR Apache-2.0), Wayland data-control or X11, behind the default
+feature `clipboard`; `run` installs it, a host may set its own
+(`Surface::set_clipboard`).
 
 ## Drawn is not presented
 
@@ -33,9 +61,10 @@ only on the frame presented (MUI-022, MUI-052).
 ## Keys
 
 Arrows, Page Up and Down, Home and End move or scroll; Enter activates; Tab
-and Shift+Tab move between the list and the buttons; Escape cancels;
-Control+C or Control+Q interrupts. Backspace, Left, Right and letters are
-returned to the application. Keys during input-method composition, keys
+and Shift+Tab move between trees, tables, tiles, the list and the buttons;
+Escape cancels; Control+C or Control+Q interrupts. Backspace, Left, Right
+and letters are returned to the application, except those a focused tree,
+table or tiles takes (above). Keys during input-method composition, keys
 the platform synthesises on focus, and auto-repeats of any key that is not
 a navigation key are ignored: a held Enter never activates the next screen.
 

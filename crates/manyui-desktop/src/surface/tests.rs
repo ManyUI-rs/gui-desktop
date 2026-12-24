@@ -9,7 +9,7 @@ use manyui_raster::Scheme as Colours;
 
 /// A swap chain of `buffers.len()` buffers in memory, with ages as a
 /// compositor reports them.
-struct Memory {
+pub(super) struct Memory {
     buffers: Vec<(Vec<u32>, Option<u64>)>,
     size: (u32, u32),
     next: usize,
@@ -22,7 +22,7 @@ struct Memory {
 }
 
 impl Memory {
-    fn new(buffers: usize) -> Self {
+    pub(super) fn new(buffers: usize) -> Self {
         Self {
             buffers: vec![(Vec::new(), None); buffers],
             size: (0, 0),
@@ -97,12 +97,12 @@ fn surface(doc: Document) -> Surface {
     surface
 }
 
-fn frame(surface: &mut Surface, target: &mut Memory) -> Presented {
+pub(super) fn frame(surface: &mut Surface, target: &mut Memory) -> Presented {
     surface.draw(&Labels::english()).unwrap();
     surface.present(target).unwrap()
 }
 
-fn key(key: Key) -> KeyEvent {
+pub(super) fn key(key: Key) -> KeyEvent {
     KeyEvent {
         key: Some(key),
         pressed: true,

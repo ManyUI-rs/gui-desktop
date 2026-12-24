@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `manyui-raster` pinned at `183139c`: trees, tables and tiles are drawn
+  instead of refused.
+
 ### Added
+
+- Trees, tables and tiles (MUI-024 to MUI-031): `Input::Intent` with an
+  intent checked against the document shown; Left and Right, `s` and `S`
+  on a table and Backspace on tiles go to the focused collection;
+  `Surface::focused_item`, `focused_collection`, `pointed_item` and
+  `tiles_size`. Activation only on a focus a presented frame drew in view.
+- `Surface::set_footnote`: a public line under every screen shown, in the
+  document's footer (`FOOTNOTE_ID`).
+- `Surface::copy_text` and the `Clipboard` trait; `SystemClipboard` on
+  `arboard` (MIT OR Apache-2.0, Wayland data-control and X11) behind the
+  default feature `clipboard`, installed by `run`. Public text only:
+  `is_public_text` is ported from manyui-slint `rows.rs` (gui-slint
+  `c6f3072`), relicensed under MIT by its sole author Sébastien Celles on
+  2026-12-24.
 
 - `manyui-desktop` (MUI-053, stage 3, first part): public ManyUI documents
   drawn by `manyui-raster` (`3244c40`) in a `winit` window on Wayland and

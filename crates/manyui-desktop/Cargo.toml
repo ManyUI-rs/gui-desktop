@@ -17,13 +17,22 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "3244c407a731732403653e237e6dffa12290dfc0" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "183139ce8c5d05e53c7201c381c02af1eceb8238" }
 manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "462624ee79cfd6949c9efaff257eb52d86e5b0a4" }
 manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "462624ee79cfd6949c9efaff257eb52d86e5b0a4" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 # MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor.
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+# MIT OR Apache-2.0: the system clipboard for `Surface::copy_text`, on
+# Wayland (data-control) and X11. Text only: no image support.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
+
+[features]
+default = ["clipboard"]
+# The system clipboard in the window (`run`); without it, `copy_text` says
+# no clipboard is available unless the host sets one.
+clipboard = ["dep:arboard"]
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -22,27 +22,49 @@
 //! Keys map to the keys of the text console and KMS ([`Key`]); input-method
 //! composition, synthetic keys and auto-repeated activation keys are
 //! ignored (MUI-022). A press on a target focuses it; a release acts on a
-//! button, or on a list row clicked twice ([`manyui_raster::Clicks`]).
+//! button or a tree expander, or on a row or tile clicked twice
+//! ([`manyui_raster::Clicks`]).
+//!
+//! # Trees, tables and tiles
+//!
+//! `manyui-raster` draws them and its controller keeps their focus
+//! (MUI-024 to MUI-031): keys and clicks on them give
+//! [`Input::Intent`], an intent already checked against the document
+//! shown. Navigation (select, need) flows freely; activation, toggles,
+//! sorting and zooming out act only on a focus that a presented frame drew
+//! whole and in view. While one has the focus it also takes Left and
+//! Right, `s` and `S` on a table, and Backspace on tiles
+//! ([`Surface::key`]). Tiles are laid out by the host for
+//! [`Surface::tiles_size`].
+//!
+//! # Footnote and clipboard
+//!
+//! [`Surface::set_footnote`] puts a line of the host's under every screen
+//! (its keys, say); [`Surface::copy_text`] copies public text to the
+//! system clipboard ([`clipboard::SystemClipboard`], feature `clipboard`).
 //!
 //! # Public screens only
 //!
 //! A document with a `Slot` is refused ([`ShowError::OnScreenOnly`]) and no
 //! `PrivateView` is ever taken: a compositor copies client buffers, so the
-//! wiping guarantees of MUI-050 cannot hold in a window. Trees, tables and
-//! tiles are refused by the renderer at this revision
-//! ([`DrawError::Refused`]).
+//! wiping guarantees of MUI-050 cannot hold in a window. A frame the
+//! renderer cannot draw whole is refused ([`DrawError::Refused`]): among
+//! others text with a character the embedded Noto Sans has no glyph for
+//! (CJK, emoji), anywhere in the frame.
 //!
 //! # Not yet
 //!
 //! The window is not exposed to assistive technology yet (AccessKit is
-//! stage 5 of the design). No network, no files, no privileges: the
-//! application acts on what the surface returns.
+//! stage 5 of the design). No About screen and no page keys of its own.
+//! No network, no files, no privileges: the application acts on what the
+//! surface returns.
 //!
 //! # Fonts
 //!
 //! `manyui-raster` embeds Noto Sans under the SIL Open Font License 1.1:
 //! ship [`manyui_raster::NOTO_SANS_NOTICE`] with any binary.
 
+pub mod clipboard;
 pub mod damage;
 pub mod keys;
 pub mod scale;
@@ -51,10 +73,11 @@ pub mod theme;
 pub mod wheel;
 mod window;
 
+pub use clipboard::{Clipboard, CopyError, UnsupportedText};
 pub use keys::{decode, Key, KeyEvent, KeyFilter};
 pub use surface::{
-    DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented, ShowError,
-    Surface,
+    Collection, DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented,
+    ShowError, Surface, FOOTNOTE_ID,
 };
 pub use theme::{contrast, text_on, Scheme, Theme};
 pub use window::{run, Application, Control, RunError, WindowOptions};

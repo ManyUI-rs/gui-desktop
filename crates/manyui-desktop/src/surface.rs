@@ -17,12 +17,13 @@
 //! buffer was committed to the compositor: the closest point a client can
 //! observe.
 
-use manyui_core::{Document, Labels, Select, Widget};
+use manyui_core::{Document, ItemIntent, Labels, Select, Widget};
 use manyui_raster::{
     Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer, PixelRect,
     RasterKey, RasterOutcome, Scale, Target, Targets,
 };
 
+use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
 use crate::keys::{Key, KeyEvent, KeyFilter};
 use crate::scale::physical_mm;
@@ -31,6 +32,20 @@ use crate::wheel::Wheel;
 
 /// Lines of body text assumed before any frame is presented.
 const DEFAULT_LINE: u32 = 24;
+
+/// The ID of the footnote's text in the footer of a document shown.
+pub const FOOTNOTE_ID: &str = "manyui.desktop.footnote";
+
+/// The kind of tree, table or tiles that has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collection {
+    /// A tree: Left and Right collapse, expand or walk it.
+    Tree,
+    /// A table: `s` and `S` sort it.
+    Table,
+    /// Tiles: Left and Right move the selection, Backspace zooms out.
+    Tiles,
+}
 
 /// Why a document is not shown. Never contains document text.
 #[non_exhaustive]
@@ -131,6 +146,12 @@ pub enum Input {
     Redraw,
     /// A choice was selected on the frame presented.
     Select(Select),
+    /// An intent on a tree, table or tiles, already checked against the
+    /// document shown (MUI-027): select and need are navigation; activate,
+    /// toggle, sort and back come only from a frame presented with the
+    /// focus whole and in view. The application checks it again against
+    /// its own document and decides.
+    Intent(ItemIntent),
     /// OK on a screen without choices (MUI-052): the application's Enter.
     Confirm,
     /// Escape, or the Back button: leave the screen.
@@ -138,7 +159,8 @@ pub enum Input {
     /// Control+C or Control+Q.
     Interrupt,
     /// A key the controller does not take: Left, Right, Backspace or a
-    /// letter. The application's.
+    /// letter outside a tree, table or tiles that uses it (see
+    /// [`Surface::key`]). The application's.
     Key(Key),
     /// Refused by the gate: no frame matching the state is on screen yet,
     /// or the focus moved since the frame presented. Nothing changed.
@@ -167,6 +189,9 @@ pub struct Surface {
     wheel: Wheel,
     pointer: Option<(u32, u32)>,
     redraw: bool,
+    /// The host's line under every screen shown, if any.
+    footnote: Option<String>,
+    clipboard: Option<Box<dyn Clipboard>>,
 }
 
 impl std::fmt::Debug for Surface {
@@ -176,6 +201,7 @@ impl std::fmt::Debug for Surface {
             .field("theme", &self.theme)
             .field("window", &self.window)
             .field("presented", &self.shown.is_some())
+            .field("clipboard", &self.clipboard.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -203,6 +229,8 @@ impl Surface {
             wheel: Wheel::new(),
             pointer: None,
             redraw: true,
+            footnote: None,
+            clipboard: None,
         })
     }
 
@@ -251,6 +279,58 @@ impl Surface {
         self.renderer.as_ref().map(GraphicalRenderer::scale)
     }
 
+    /// The area a tiles widget is drawn in, in canvas pixels, once the
+    /// window has a size: lay tiles out for it, and again when it changes,
+    /// so that a square looks square (MUI-037).
+    #[must_use]
+    pub fn tiles_size(&self) -> Option<(u32, u32)> {
+        self.renderer.as_ref().map(GraphicalRenderer::tiles_size)
+    }
+
+    /// Show `text`, public, under the footer of every screen shown from now
+    /// on, such as the keys of the application; `None` for none. It is a
+    /// text of the document's footer ([`FOOTNOTE_ID`]), which stays in
+    /// place while the body scrolls; it changes nothing of the intents,
+    /// which keep the application's screen and revision. A document whose
+    /// IDs clash with it is shown without it.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsupportedText`] for a control character (a line break included)
+    /// or a bidirectional formatting character; the footnote is unchanged.
+    pub fn set_footnote(&mut self, text: Option<&str>) -> Result<(), UnsupportedText> {
+        if text.is_some_and(|text| !is_public_text(text)) {
+            return Err(UnsupportedText);
+        }
+        self.footnote = text.filter(|text| !text.is_empty()).map(str::to_owned);
+        Ok(())
+    }
+
+    /// The clipboard [`Self::copy_text`] writes to: [`run`](crate::run)
+    /// sets the system's (feature `clipboard`); `None` for none.
+    pub fn set_clipboard(&mut self, clipboard: Option<Box<dyn Clipboard>>) {
+        self.clipboard = clipboard;
+    }
+
+    /// Copy `text` to the clipboard, as the person asked (a path, an ID).
+    /// Public text only (MUI-018): never a secret or on-screen-only
+    /// content, which would stay in the clipboard. Only on the person's
+    /// request, never on a timer.
+    ///
+    /// # Errors
+    ///
+    /// [`CopyError::Text`] for a control or bidirectional formatting
+    /// character, [`CopyError::Unavailable`] without a clipboard,
+    /// [`CopyError::Failed`] when the platform refused it. Nothing is
+    /// copied then.
+    pub fn copy_text(&mut self, text: &str) -> Result<(), CopyError> {
+        if !is_public_text(text) {
+            return Err(CopyError::Text);
+        }
+        let clipboard = self.clipboard.as_mut().ok_or(CopyError::Unavailable)?;
+        clipboard.set_text(text).map_err(|_| CopyError::Failed)
+    }
+
     /// The canvas, XRGB8888, row-major: the last frame drawn. For headless
     /// tests and goldens.
     #[must_use]
@@ -270,6 +350,7 @@ impl Surface {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
+        let document = self.with_footnote(document);
         self.new_screen(&document);
         match &mut self.gate {
             Some(gate) => gate.replace_document(document),
@@ -295,6 +376,7 @@ impl Surface {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
+        let document = self.with_footnote(document);
         self.new_screen(&document);
         let result = match &mut self.gate {
             Some(gate) => gate.replace_document_focused(document, focus),
@@ -310,6 +392,20 @@ impl Surface {
     #[must_use]
     pub fn document(&self) -> Option<&Document> {
         self.gate.as_ref().map(ControllerGate::document)
+    }
+
+    /// The focused row or selected tile, while a tree, table or tiles has
+    /// the focus: its widget and item IDs.
+    #[must_use]
+    pub fn focused_item(&self) -> Option<(&str, &str)> {
+        self.gate.as_ref().and_then(ControllerGate::focused_item)
+    }
+
+    /// The kind of tree, table or tiles that has the focus, if one has.
+    #[must_use]
+    pub fn focused_collection(&self) -> Option<Collection> {
+        let (widget, _) = self.focused_item()?;
+        collection_kind(self.document()?, widget)
     }
 
     /// The focused choice of the state keys act on.
@@ -477,17 +573,44 @@ impl Surface {
         self.shown.as_ref()?.hit(x, y)
     }
 
+    /// The row or tile under the pointer, as the frame on screen drew it:
+    /// its widget and item IDs.
+    #[must_use]
+    pub fn pointed_item(&self) -> Option<(&str, &str)> {
+        let target = self.pointed()?;
+        self.shown.as_ref()?.item(target)
+    }
+
     /// A key event of the window. Releases, synthetic keys, keys during
     /// composition and repeats of keys that are not navigation keys are
     /// ignored (MUI-022).
+    ///
+    /// While a tree, table or tiles has the focus, it also takes the keys
+    /// it uses, as in the text console: Left and Right in a tree, a table
+    /// or tiles; `s` and `S` in a table (sort, and reverse); Backspace on
+    /// tiles (zoom out). Elsewhere these keys are [`Input::Key`].
     pub fn key(&mut self, event: KeyEvent) -> Input {
         let Some(key) = self.keys.accept(event) else {
             return Input::Ignored;
         };
         self.clicks.reset();
-        match key.raster() {
+        match key.raster().or_else(|| self.collection_key(key)) {
             Some(raster) => self.handle(raster),
             None => Input::Key(key),
+        }
+    }
+
+    /// The controller's key for a key the focused tree, table or tiles
+    /// uses, beyond those of every screen.
+    fn collection_key(&self, key: Key) -> Option<RasterKey> {
+        let collection = self.focused_collection()?;
+        match (key, collection) {
+            (Key::Left, _) => Some(RasterKey::Left),
+            (Key::Right, _) => Some(RasterKey::Right),
+            (Key::Back, Collection::Tiles) => Some(RasterKey::ZoomOut),
+            (Key::Letter('s'), Collection::Table) => Some(RasterKey::SortNext),
+            (Key::Letter('S'), Collection::Table) => Some(RasterKey::SortReverse),
+            _ => None,
         }
     }
 
@@ -577,6 +700,10 @@ impl Surface {
                     self.redraw = true;
                     Input::Confirm
                 }
+                RasterOutcome::Intent(intent) => {
+                    self.redraw = true;
+                    Input::Intent(intent)
+                }
                 _ => {
                     self.redraw = true;
                     Input::Redraw
@@ -597,6 +724,20 @@ impl Surface {
             self.clicks.reset();
             self.wheel.reset();
         }
+    }
+
+    /// `document` with the footnote under its footer, when there is one
+    /// and its ID is free.
+    fn with_footnote(&self, document: Document) -> Document {
+        let Some(text) = &self.footnote else {
+            return document;
+        };
+        let mut footer = document.footer().to_vec();
+        footer.push(Widget::Text {
+            id: FOOTNOTE_ID.into(),
+            text: text.clone(),
+        });
+        document.clone().with_footer(footer).unwrap_or(document)
     }
 
     fn after_show(&mut self) {
@@ -635,6 +776,19 @@ fn from_gate(error: GateError) -> ShowError {
     }
 }
 
+/// The kind of the tree, table or tiles `widget` of `document`.
+fn collection_kind(document: &Document, widget: &str) -> Option<Collection> {
+    document
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.widget {
+            Widget::Tree { id, .. } if id == widget => Some(Collection::Tree),
+            Widget::Table { id, .. } if id == widget => Some(Collection::Table),
+            Widget::Tiles { id, .. } if id == widget => Some(Collection::Tiles),
+            _ => None,
+        })
+}
+
 /// Whether the body or the footer has a slot, at any depth.
 fn has_slot(document: &Document) -> bool {
     let mut pending: Vec<&Widget> = vec![document.root()];
@@ -649,5 +803,7 @@ fn has_slot(document: &Document) -> bool {
     false
 }
 
+#[cfg(test)]
+mod collection_tests;
 #[cfg(test)]
 mod tests;
