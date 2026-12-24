@@ -31,6 +31,15 @@ accesskit_winit = { version = "0.34", default-features = false, features = ["acc
 # MIT OR Apache-2.0: the system clipboard for `Surface::copy_text`, on
 # Wayland (data-control) and X11. Text only: no image support.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
+# MIT: pen input from the compositor's tablet protocol (tablet-v2, MUI-055),
+# which winit does not handle, bound on winit's own Wayland connection
+# through libwayland ("system", loaded with dlopen as winit does).
+wayland-client = { version = "0.31.15", default-features = false, features = ["system", "dlopen"] }
+wayland-backend = { version = "0.3.17", default-features = false, features = ["client_system", "dlopen"] }
+wayland-protocols = { version = "0.32.13", default-features = false, features = ["client"] }
+# MIT OR Apache-2.0 OR Zlib: winit's display and window handles, to find
+# its wl_display and wl_surface.
+raw-window-handle = "0.6.2"
 
 [features]
 default = ["clipboard"]
@@ -39,7 +48,10 @@ default = ["clipboard"]
 clipboard = ["dep:arboard"]
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: one function, `pen::wayland::connect`, shares
+# winit's wl_display (wayland-backend's `from_foreign_display` is unsafe),
+# with its safety argument beside it. Nothing else may use unsafe code.
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [[example]]

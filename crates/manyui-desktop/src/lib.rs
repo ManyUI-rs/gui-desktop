@@ -64,6 +64,17 @@
 //! (focus, click, expand, collapse, scroll into view) goes through the same
 //! gate as keys and clicks ([`Surface::access_action`]).
 //!
+//! # Pen input (MUI-055)
+//!
+//! On Wayland, the window binds the compositor's tablet protocol
+//! (`tablet-v2`) on `winit`'s own connection and reports pen events over
+//! the drawing areas of the frame on screen to
+//! [`Application::pen`] ([`pen`]): positions in window pixels and in the
+//! area's own coordinates, pressure, tilt, distance, buttons and frames.
+//! A pen event is input to the host, never an intent: it activates
+//! nothing. The host keeps the strokes and shows them in its next
+//! document. No pen input on X11.
+//!
 //! # Not yet
 //!
 //! No About screen and no page keys of its own.
@@ -79,6 +90,7 @@ pub mod access;
 pub mod clipboard;
 pub mod damage;
 pub mod keys;
+pub mod pen;
 pub mod scale;
 mod surface;
 pub mod theme;
@@ -88,6 +100,7 @@ mod window;
 pub use access::{AccessAction, AccessBridge, AccessLabels};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
 pub use keys::{decode, Key, KeyEvent, KeyFilter};
+pub use pen::{PenEvent, PenPosition};
 pub use surface::{
     Collection, DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented,
     ShowError, Surface, FOOTNOTE_ID,

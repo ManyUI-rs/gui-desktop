@@ -31,6 +31,7 @@ use winit::window::{Window, WindowId};
 
 use crate::access::{AccessBridge, AccessLabels};
 use crate::keys::{decode, KeyEvent};
+use crate::pen::{PenEvent, PenInput, Shown as ShownAreas};
 use crate::surface::{
     DrawError, Input, PlatformError, PresentError, PresentTarget, Presented, Surface,
 };
@@ -84,6 +85,14 @@ pub trait Application {
     /// Called every [`Application::poll_interval`].
     fn poll(&mut self, surface: &mut Surface) -> Control {
         let _ = surface;
+        Control::Continue
+    }
+
+    /// A pen event over a drawing area of the frame on screen (MUI-055):
+    /// input, never an intent. The host may add to its strokes and show
+    /// the document again. By default nothing happens.
+    fn pen(&mut self, surface: &mut Surface, event: PenEvent) -> Control {
+        let _ = (surface, event);
         Control::Continue
     }
 }
@@ -171,6 +180,7 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
         next_poll: None,
         failures: 0,
         error: None,
+        pen: None,
     };
     event_loop
         .run_app(&mut handler)
@@ -238,6 +248,9 @@ struct Handler<A> {
     next_poll: Option<Instant>,
     failures: u32,
     error: Option<RunError>,
+    /// Tablet input, on Wayland when the compositor offers it. Dropped
+    /// before winit's connection closes.
+    pen: Option<PenInput>,
 }
 
 impl<A: Application> Handler<A> {
@@ -265,6 +278,8 @@ impl<A: Application> Handler<A> {
         self.surface
             .resize(size.width, size.height, window.scale_factor());
         window.set_visible(true);
+        self.pen = crate::pen::wayland::connect(event_loop, &*window)
+            .map(|source| PenInput::new(Box::new(source)));
         self.window = Some(Shown {
             window,
             adapter,
@@ -341,6 +356,29 @@ impl<A: Application> Handler<A> {
         bridge.set_labels(self.app.access_labels());
         let tree = self.surface.accessibility();
         shown.adapter.update_if_active(|| bridge.update(tree));
+    }
+
+    /// Give the application the pen events received, located over the
+    /// frame on screen.
+    fn pump_pen(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(pen) = &mut self.pen else {
+            return;
+        };
+        let events = pen.pump(&ShownAreas {
+            targets: self.surface.shown_targets(),
+            scale: self.surface.scale_factor().unwrap_or(1.0),
+        });
+        if events.is_empty() {
+            return;
+        }
+        let mut control = Control::Continue;
+        for event in events {
+            control = self.app.pen(&mut self.surface, event);
+            if control == Control::Quit {
+                break;
+            }
+        }
+        self.after(event_loop, control);
     }
 
     fn now_ms(&self) -> u64 {
@@ -456,6 +494,9 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // winit read the socket: the tablet events it sorted into the pen's
+        // queue are waiting.
+        self.pump_pen(event_loop);
         let Some(interval) = self.app.poll_interval() else {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
@@ -470,5 +511,10 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
         if let Some(next) = self.next_poll {
             event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // The pen's guest connection must not outlive winit's.
+        self.pen = None;
     }
 }

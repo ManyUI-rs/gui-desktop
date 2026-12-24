@@ -278,6 +278,12 @@ impl Surface {
         }
     }
 
+    /// The window's scale factor: physical pixels per logical pixel.
+    #[must_use]
+    pub fn scale_factor(&self) -> Option<f64> {
+        self.window.map(|(_, _, factor)| factor)
+    }
+
     /// The canvas size, once the window has one the renderer accepts.
     #[must_use]
     pub fn size(&self) -> Option<(u32, u32)> {

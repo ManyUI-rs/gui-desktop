@@ -1078,7 +1078,11 @@ dependencies = [
  "manyui-core",
  "manyui-gate",
  "manyui-raster",
+ "raw-window-handle",
  "softbuffer",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "winit",
 ]
 

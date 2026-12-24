@@ -19,11 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the background and the surface (was 4.5:1, as links were drawn
   in it) and as the links' colour from 4.5:1, and puts the scheme's own
   colour in place of either below that.
+- `unsafe_code` is denied instead of forbidden, so that one function,
+  `pen::wayland::connect`, may share winit's `wl_display`; its safety
+  argument is beside it.
 - `manyui-raster` pinned at `1498ed0` (`feat/accessibility`): trees,
   tables and tiles are drawn instead of refused, and each frame comes with
   its accessibility tree.
 
 ### Added
+
+- Pen input (MUI-055, for Sketcher): on Wayland the window binds
+  `tablet-v2` on winit's own connection (a guest `wayland-backend` on its
+  `wl_display`, dropped when the event loop exits) and reports
+  `PenEvent`s to the new `Application::pen`, which does nothing by
+  default: tablet and tool added or removed, proximity in and out, tip
+  down and up, motion, pressure, tilt, distance, buttons and frames. Each
+  tool's events are held until its frame, then reported only over a
+  drawing area of the frame on screen, with positions in window pixels
+  and in the area's own 0..1 coordinates; entering or leaving an area is
+  reported as proximity (and tip) in or out, so each tool's events stay
+  well formed. A pen event activates nothing. Pads, rotation, slider and
+  wheel are not reported; no pen input on X11. `Surface::scale_factor`.
+  New dependencies, all MIT or permissive: `wayland-client`,
+  `wayland-backend`, `wayland-protocols`, `raw-window-handle` (already in
+  the graph through winit).
 
 - `AccessLabels` and `Application::access_labels`: a tree row's expanded
   or collapsed state and its level are also said in its description, in

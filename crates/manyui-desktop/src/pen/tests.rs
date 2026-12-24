@@ -1,0 +1,553 @@
+// SPDX-FileCopyrightText: 2026 Sébastien Celles
+// SPDX-License-Identifier: MIT
+
+//! Pen input headless: frames assembled, located over the frame on
+//! screen, and well formed for the host.
+
+use manyui_core::{Document, Widget};
+use manyui_raster::PixelRect;
+
+use super::*;
+use crate::surface::{PlatformError, PresentTarget, Surface};
+use crate::theme::Theme;
+
+const PEN: ToolId = ToolId(2);
+const TABLET: TabletId = TabletId(1);
+
+/// A drawing area over logical `0..100` × `0..50`.
+struct Square;
+
+impl Locate for Square {
+    fn locate(&self, x: f64, y: f64) -> Option<PenPosition> {
+        ((0.0..100.0).contains(&x) && (0.0..50.0).contains(&y)).then(|| PenPosition {
+            widget: "pad".into(),
+            surface: (x, y),
+            area: (x / 100.0, y / 50.0),
+        })
+    }
+}
+
+fn at(x: f64, y: f64) -> PenPosition {
+    Square.locate(x, y).unwrap()
+}
+
+fn tool(event: ToolEvent) -> RawPen {
+    RawPen::Tool { tool: PEN, event }
+}
+
+fn frame(time_ms: u32) -> RawPen {
+    tool(ToolEvent::Frame { time_ms })
+}
+
+/// Feed `raws` and return what the host gets.
+fn feed(assembler: &mut Assembler, raws: Vec<RawPen>) -> Vec<PenEvent> {
+    let mut out = Vec::new();
+    for raw in raws {
+        assembler.feed(raw, &Square, &mut out);
+    }
+    out
+}
+
+fn arrive(assembler: &mut Assembler, x: f64, y: f64) -> Vec<PenEvent> {
+    feed(
+        assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x, y }),
+            frame(1),
+        ],
+    )
+}
+
+#[test]
+fn devices_are_reported_at_once() {
+    let mut assembler = Assembler::new();
+    let info = ToolInfo {
+        kind: ToolKind::Pen,
+        serial: Some(7),
+        ..ToolInfo::default()
+    };
+    let out = feed(
+        &mut assembler,
+        vec![
+            RawPen::TabletAdded {
+                tablet: TABLET,
+                info: TabletInfo::default(),
+            },
+            RawPen::ToolAdded {
+                tool: PEN,
+                info: info.clone(),
+            },
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::TabletAdded {
+                tablet: TABLET,
+                info: TabletInfo::default()
+            },
+            PenEvent::ToolAdded { tool: PEN, info }
+        ]
+    );
+}
+
+#[test]
+fn nothing_is_reported_before_the_frame() {
+    let mut assembler = Assembler::new();
+    let out = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x: 10.0, y: 10.0 }),
+            tool(ToolEvent::Down),
+        ],
+    );
+    assert!(out.is_empty());
+    let out = feed(&mut assembler, vec![frame(5)]);
+    assert_eq!(
+        out,
+        [
+            PenEvent::ProximityIn {
+                tool: PEN,
+                tablet: TABLET,
+                at: at(10.0, 10.0)
+            },
+            PenEvent::TipDown {
+                tool: PEN,
+                at: at(10.0, 10.0)
+            },
+            PenEvent::Motion {
+                tool: PEN,
+                at: at(10.0, 10.0)
+            },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 5
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_stroke_reports_axes_and_buttons_in_frames() {
+    let mut assembler = Assembler::new();
+    arrive(&mut assembler, 10.0, 10.0);
+    let out = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::Down),
+            tool(ToolEvent::Pressure(65_535)),
+            tool(ToolEvent::Tilt { x: 10.0, y: -5.0 }),
+            tool(ToolEvent::Button {
+                button: 0x14b,
+                pressed: true,
+            }),
+            frame(2),
+            tool(ToolEvent::Motion { x: 50.0, y: 25.0 }),
+            tool(ToolEvent::Pressure(0)),
+            tool(ToolEvent::Pressure(32_768)),
+            frame(3),
+            tool(ToolEvent::Up),
+            tool(ToolEvent::Distance(65_535)),
+            frame(4),
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::TipDown {
+                tool: PEN,
+                at: at(10.0, 10.0)
+            },
+            PenEvent::Pressure {
+                tool: PEN,
+                pressure: 1.0
+            },
+            PenEvent::Tilt {
+                tool: PEN,
+                x: 10.0,
+                y: -5.0
+            },
+            PenEvent::Button {
+                tool: PEN,
+                button: 0x14b,
+                pressed: true
+            },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 2
+            },
+            PenEvent::Motion {
+                tool: PEN,
+                at: at(50.0, 25.0)
+            },
+            // The frame's last value.
+            PenEvent::Pressure {
+                tool: PEN,
+                pressure: 32_768.0 / 65_535.0
+            },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 3
+            },
+            PenEvent::Distance {
+                tool: PEN,
+                distance: 1.0
+            },
+            PenEvent::TipUp { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 4
+            },
+        ]
+    );
+    assert_eq!(at(50.0, 25.0).area, (0.5, 0.5));
+}
+
+#[test]
+fn leaving_and_entering_the_area_close_and_open_the_stroke() {
+    let mut assembler = Assembler::new();
+    arrive(&mut assembler, 10.0, 10.0);
+    feed(&mut assembler, vec![tool(ToolEvent::Down), frame(2)]);
+    // Out of the area with the tip down.
+    let out = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::Motion { x: 150.0, y: 10.0 }),
+            tool(ToolEvent::Pressure(100)),
+            frame(3),
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::TipUp { tool: PEN },
+            PenEvent::ProximityOut { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 3
+            },
+        ]
+    );
+    // Outside, nothing.
+    let out = feed(
+        &mut assembler,
+        vec![tool(ToolEvent::Motion { x: 160.0, y: 10.0 }), frame(4)],
+    );
+    assert!(out.is_empty());
+    // Back in, still down.
+    let out = feed(
+        &mut assembler,
+        vec![tool(ToolEvent::Motion { x: 90.0, y: 10.0 }), frame(5)],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::ProximityIn {
+                tool: PEN,
+                tablet: TABLET,
+                at: at(90.0, 10.0)
+            },
+            PenEvent::TipDown {
+                tool: PEN,
+                at: at(90.0, 10.0)
+            },
+            PenEvent::Motion {
+                tool: PEN,
+                at: at(90.0, 10.0)
+            },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 5
+            },
+        ]
+    );
+    let out = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::Up),
+            frame(6),
+            tool(ToolEvent::ProximityOut),
+            frame(7),
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::TipUp { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 6
+            },
+            PenEvent::ProximityOut { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 7
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_tap_within_one_frame_goes_down_and_up() {
+    let mut assembler = Assembler::new();
+    arrive(&mut assembler, 10.0, 10.0);
+    let out = feed(
+        &mut assembler,
+        vec![tool(ToolEvent::Down), tool(ToolEvent::Up), frame(2)],
+    );
+    assert_eq!(
+        out,
+        [
+            PenEvent::TipDown {
+                tool: PEN,
+                at: at(10.0, 10.0)
+            },
+            PenEvent::TipUp { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 2
+            },
+        ]
+    );
+}
+
+#[test]
+fn events_outside_the_area_or_another_surface_are_dropped() {
+    let mut assembler = Assembler::new();
+    let outside = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x: 200.0, y: 10.0 }),
+            tool(ToolEvent::Down),
+            tool(ToolEvent::Button {
+                button: 0x14b,
+                pressed: true,
+            }),
+            frame(1),
+            tool(ToolEvent::Up),
+            frame(2),
+            tool(ToolEvent::ProximityOut),
+            frame(3),
+        ],
+    );
+    assert!(outside.is_empty(), "{outside:?}");
+    // Over another surface of the client, at a position inside the area.
+    let elsewhere = feed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: false,
+            }),
+            tool(ToolEvent::Motion { x: 10.0, y: 10.0 }),
+            tool(ToolEvent::Down),
+            frame(4),
+        ],
+    );
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+}
+
+#[test]
+fn a_tool_removed_while_down_ends_its_stroke_first() {
+    let mut assembler = Assembler::new();
+    arrive(&mut assembler, 10.0, 10.0);
+    feed(&mut assembler, vec![tool(ToolEvent::Down), frame(9)]);
+    let out = feed(&mut assembler, vec![RawPen::ToolRemoved { tool: PEN }]);
+    assert_eq!(
+        out,
+        [
+            PenEvent::TipUp { tool: PEN },
+            PenEvent::ProximityOut { tool: PEN },
+            PenEvent::Frame {
+                tool: PEN,
+                time_ms: 9
+            },
+            PenEvent::ToolRemoved { tool: PEN },
+        ]
+    );
+}
+
+/// Whatever the compositor sends, each tool's events stay well formed:
+/// in, then down/up pairs, then out; every group closed by a frame.
+#[test]
+fn any_sequence_gives_well_formed_events() {
+    let mut seed: u64 = 0x5eed;
+    let mut next = move |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    for _ in 0..200 {
+        let mut assembler = Assembler::new();
+        let mut raws = Vec::new();
+        for time in 0..60 {
+            for _ in 0..=next(3) {
+                let event = match next(8) {
+                    0 => ToolEvent::ProximityIn {
+                        tablet: TABLET,
+                        ours: next(4) != 0,
+                    },
+                    1 => ToolEvent::ProximityOut,
+                    2 => ToolEvent::Down,
+                    3 => ToolEvent::Up,
+                    4 => ToolEvent::Pressure(next(65_536) as u32),
+                    5 => ToolEvent::Button {
+                        button: 0x14b,
+                        pressed: next(2) == 0,
+                    },
+                    _ => ToolEvent::Motion {
+                        x: next(160) as f64,
+                        y: next(80) as f64,
+                    },
+                };
+                raws.push(tool(event));
+            }
+            raws.push(frame(time));
+        }
+        raws.push(RawPen::ToolRemoved { tool: PEN });
+        let (mut inside, mut down, mut open) = (false, false, false);
+        for event in feed(&mut assembler, raws) {
+            match event {
+                PenEvent::ProximityIn { at, .. } => {
+                    assert!(!inside);
+                    assert!((0.0..=1.0).contains(&at.area.0) && (0.0..=1.0).contains(&at.area.1));
+                    inside = true;
+                }
+                PenEvent::ProximityOut { .. } => {
+                    assert!(inside && !down);
+                    inside = false;
+                }
+                PenEvent::TipDown { .. } => {
+                    assert!(inside && !down);
+                    down = true;
+                }
+                PenEvent::TipUp { .. } => {
+                    assert!(down);
+                    down = false;
+                }
+                PenEvent::Frame { .. } => {
+                    assert!(open);
+                    open = false;
+                    continue;
+                }
+                PenEvent::ToolRemoved { .. } => {
+                    assert!(!inside && !down && !open);
+                    continue;
+                }
+                _ => assert!(inside),
+            }
+            open = true;
+        }
+    }
+}
+
+struct Source(Vec<RawPen>);
+
+impl PenSource for Source {
+    fn read(&mut self, out: &mut Vec<RawPen>) {
+        out.append(&mut self.0);
+    }
+}
+
+#[test]
+fn pen_input_reads_its_source_and_assembles() {
+    let mut input = PenInput::new(Box::new(Source(vec![
+        tool(ToolEvent::ProximityIn {
+            tablet: TABLET,
+            ours: true,
+        }),
+        tool(ToolEvent::Motion { x: 1.0, y: 1.0 }),
+        frame(1),
+    ])));
+    assert_eq!(input.pump(&Square).len(), 3);
+    assert!(input.pump(&Square).is_empty());
+}
+
+/// Accepts every present.
+struct Screen;
+
+impl PresentTarget for Screen {
+    fn present(
+        &mut self,
+        width: u32,
+        height: u32,
+        fill: &mut dyn FnMut(u8, &mut [u32]) -> Vec<PixelRect>,
+    ) -> Result<(), PlatformError> {
+        let mut buffer = vec![0; (width * height) as usize];
+        fill(0, &mut buffer);
+        Ok(())
+    }
+}
+
+fn pad_document() -> Document {
+    Document::new(
+        "pen".into(),
+        "Pen".into(),
+        Widget::Drawing {
+            id: "pad".into(),
+            name: "Test area".into(),
+            text: "No stroke".into(),
+            strokes: Vec::new(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn positions_are_located_over_the_presented_frame_only() {
+    let mut surface = Surface::new(Theme::default()).unwrap();
+    // A HiDPI window: 2 physical pixels per logical pixel.
+    surface.resize(1600, 1200, 2.0);
+    surface.show(pad_document()).unwrap();
+    surface.draw(&manyui_core::Labels::english()).unwrap();
+    let shown = |surface: &Surface| {
+        let targets = surface.shown_targets().cloned();
+        targets.map(|targets| {
+            let area = targets.drawings()[0].clone();
+            (targets, area)
+        })
+    };
+    // Drawn, not presented: nothing is located.
+    let before = Shown {
+        targets: surface.shown_targets(),
+        scale: 2.0,
+    };
+    assert!(before.locate(400.0, 300.0).is_none());
+    surface.present(&mut Screen).unwrap();
+    let (targets, area) = shown(&surface).unwrap();
+    let (x, y, w, h) = area.area;
+    let locate = Shown {
+        targets: Some(&targets),
+        scale: surface.scale_factor().unwrap(),
+    };
+    // The centre of the area, in logical pixels.
+    let (cx, cy) = (
+        (f64::from(x) + f64::from(w) / 2.0) / 2.0,
+        (f64::from(y) + f64::from(h) / 2.0) / 2.0,
+    );
+    let position = locate.locate(cx, cy).unwrap();
+    assert_eq!(position.widget, "pad");
+    assert_eq!(position.surface, (cx * 2.0, cy * 2.0));
+    assert!((position.area.0 - 0.5).abs() < 1e-9 && (position.area.1 - 0.5).abs() < 1e-9);
+    // The top-left corner is 0, 0; just outside is nothing.
+    let corner = locate
+        .locate(f64::from(x) / 2.0, f64::from(y) / 2.0)
+        .unwrap();
+    assert_eq!(corner.area, (0.0, 0.0));
+    assert!(locate
+        .locate(f64::from(x) / 2.0 - 1.0, f64::from(y) / 2.0)
+        .is_none());
+}
