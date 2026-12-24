@@ -85,7 +85,7 @@ pub mod theme;
 pub mod wheel;
 mod window;
 
-pub use access::{AccessAction, AccessBridge};
+pub use access::{AccessAction, AccessBridge, AccessLabels};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
 pub use keys::{decode, Key, KeyEvent, KeyFilter};
 pub use surface::{

@@ -43,6 +43,13 @@ window alone, named by its title, while the background is shown.
   column counts), header rows, column headers (sort direction), rows and
   cells, tiles (a list holding the selected tile, named with its label and
   detail).
+- AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21) passes on
+  neither a tree row's expanded state nor its level, nor Expand and
+  Collapse actions (only click, focus and scroll). The bridge keeps the
+  AccessKit properties and also says the state ("expanded", "collapsed",
+  for expandable rows) and "level n" in the row's description, in the
+  host's language (`AccessLabels`, `Application::access_labels`); the
+  name stays the row's cells.
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at

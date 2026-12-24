@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AccessLabels` and `Application::access_labels`: a tree row's expanded
+  or collapsed state and its level are also said in its description, in
+  the host's language, since AccessKit's AT-SPI adapter drops them.
 - Assistive technology through AccessKit (MUI-053 stage 5): the window
   gives `accesskit_winit` the accessibility tree of each presented frame
   (`AccessBridge`, `Surface::accessibility`), focus following the

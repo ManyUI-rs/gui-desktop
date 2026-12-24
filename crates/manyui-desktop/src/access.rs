@@ -49,11 +49,58 @@ pub enum AccessAction {
     ScrollIntoView,
 }
 
+/// The words the bridge adds to what the document says, in the host's
+/// language: a tree row's state and level, which AccessKit's AT-SPI
+/// adapter (`accesskit_atspi_common` 0.21) does not pass on from its own
+/// properties, so they are also said in the row's description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessLabels {
+    /// An expandable row that is expanded.
+    pub expanded: String,
+    /// An expandable row that is collapsed.
+    pub collapsed: String,
+    /// Before a row's level, from 1: "level" gives "level 2".
+    pub level: String,
+    /// Between the parts of a description.
+    pub separator: String,
+}
+
+impl AccessLabels {
+    /// "expanded", "collapsed", "level n".
+    #[must_use]
+    pub fn english() -> Self {
+        Self {
+            expanded: "expanded".into(),
+            collapsed: "collapsed".into(),
+            level: "level".into(),
+            separator: ", ".into(),
+        }
+    }
+
+    /// « déplié », « replié », « niveau n ».
+    #[must_use]
+    pub fn french() -> Self {
+        Self {
+            expanded: "déplié".into(),
+            collapsed: "replié".into(),
+            level: "niveau".into(),
+            separator: ", ".into(),
+        }
+    }
+}
+
+impl Default for AccessLabels {
+    fn default() -> Self {
+        Self::english()
+    }
+}
+
 /// Maps the trees of presented frames to AccessKit, with node IDs stable
 /// across frames for the same key (widget, item, choice).
 #[derive(Debug)]
 pub struct AccessBridge {
     title: String,
+    labels: AccessLabels,
     ids: HashMap<String, NodeId>,
     keys: HashMap<NodeId, String>,
     next: u64,
@@ -66,10 +113,16 @@ impl AccessBridge {
     pub fn new(title: &str) -> Self {
         Self {
             title: title.to_owned(),
+            labels: AccessLabels::english(),
             ids: HashMap::new(),
             keys: HashMap::new(),
             next: 0,
         }
+    }
+
+    /// Say tree rows' state and level with `labels` from the next update.
+    pub fn set_labels(&mut self, labels: AccessLabels) {
+        self.labels = labels;
     }
 
     /// The whole tree of the frame presented, or the window alone when
@@ -102,7 +155,7 @@ impl AccessBridge {
         }
         let mut update = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
-            let mut out = map_node(node);
+            let mut out = map_node(node, &self.labels);
             if let Some(size) = set_sizes[index] {
                 out.set_size_of_set(size);
             }
@@ -204,7 +257,7 @@ pub fn role(role: Role) -> AkRole {
 }
 
 /// One node, without its children.
-fn map_node(node: &AccessNode) -> Node {
+fn map_node(node: &AccessNode, labels: &AccessLabels) -> Node {
     let mut out = Node::new(role(node.role));
     if node.role == Role::Text {
         // A label's name is its value for AccessKit.
@@ -217,6 +270,7 @@ fn map_node(node: &AccessNode) -> Node {
             out.set_value(value.clone());
         }
     }
+    let mut said = Vec::new();
     if let Some(description) = &node.description {
         match (node.role, description.as_str()) {
             (Role::ColumnHeader, "ascending") => {
@@ -227,8 +281,23 @@ fn map_node(node: &AccessNode) -> Node {
             }
             // A tile's detail is already in its name: said once.
             _ if node.name.contains(description.as_str()) => {}
-            _ => out.set_description(description.clone()),
+            _ => said.push(description.clone()),
         }
+    }
+    if node.role == Role::TreeItem {
+        // The AT-SPI adapter drops the expanded state and the level: say
+        // them in the description too, never in the name.
+        match node.expanded {
+            Some(true) => said.push(labels.expanded.clone()),
+            Some(false) => said.push(labels.collapsed.clone()),
+            None => {}
+        }
+        if let Some(level) = node.level {
+            said.push(format!("{} {level}", labels.level));
+        }
+    }
+    if !said.is_empty() {
+        out.set_description(said.join(&labels.separator));
     }
     // AccessKit levels and positions are zero-based; the raster's from 1.
     if node.role == Role::Heading {

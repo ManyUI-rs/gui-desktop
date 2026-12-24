@@ -10,7 +10,7 @@ use manyui_core::{
 };
 use manyui_raster::PixelRect;
 
-use super::{AccessAction, AccessBridge};
+use super::{AccessAction, AccessBridge, AccessLabels};
 use crate::{PlatformError, PresentTarget, Presented, Surface, Theme};
 
 /// A screen that accepts every buffer.
@@ -432,4 +432,32 @@ fn ids_stay_for_the_same_key_and_requests_for_gone_nodes_find_nothing() {
     assert_eq!(blank.nodes.len(), 1);
     assert_eq!(blank.nodes[0].0, window);
     assert_eq!(blank.nodes[0].1.label(), Some("App"));
+}
+
+#[test]
+fn tree_rows_say_their_state_and_level_in_the_description_too() {
+    let surface = presented(tree());
+    let mut bridge = AccessBridge::new("App");
+    let update = bridge.update(surface.accessibility());
+    // The AT-SPI adapter drops expanded and level: the description says
+    // them, the name stays the cells.
+    let (_, home) = node(&update, &bridge, "item:tree//home");
+    assert_eq!(home.description(), Some("expanded, level 1"));
+    assert_eq!(home.label(), Some("home, Size: 4 kB"));
+    let (_, docs) = node(&update, &bridge, "item:tree//home/docs");
+    assert_eq!(docs.description(), Some("collapsed, level 2"));
+    assert_eq!(docs.is_expanded(), Some(false));
+    // Not expandable: the level only.
+    let (_, notes) = node(&update, &bridge, "item:tree//home/notes.txt");
+    assert_eq!(notes.description(), Some("level 2"));
+    // In the host's language.
+    bridge.set_labels(AccessLabels::french());
+    let update = bridge.update(surface.accessibility());
+    let (_, home) = node(&update, &bridge, "item:tree//home");
+    assert_eq!(home.description(), Some("déplié, niveau 1"));
+    let (_, docs) = node(&update, &bridge, "item:tree//home/docs");
+    assert_eq!(docs.description(), Some("replié, niveau 2"));
+    // Other roles get none of it.
+    let (_, tree) = node(&update, &bridge, "widget:tree");
+    assert_eq!(tree.description(), None);
 }

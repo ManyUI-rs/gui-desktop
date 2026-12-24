@@ -29,7 +29,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
-use crate::access::AccessBridge;
+use crate::access::{AccessBridge, AccessLabels};
 use crate::keys::{decode, KeyEvent};
 use crate::surface::{
     DrawError, Input, PlatformError, PresentError, PresentTarget, Presented, Surface,
@@ -67,6 +67,12 @@ pub trait Application {
     fn draw_failed(&mut self, surface: &mut Surface, error: DrawError) -> Control {
         let _ = (surface, error);
         Control::Continue
+    }
+
+    /// The words added for assistive technology to a tree row's
+    /// description (its state and level), in the application's language.
+    fn access_labels(&self) -> AccessLabels {
+        AccessLabels::english()
     }
 
     /// How often [`Application::poll`] is called, if ever: for work done
@@ -332,6 +338,7 @@ impl<A: Application> Handler<A> {
             return;
         };
         let bridge = &mut self.bridge;
+        bridge.set_labels(self.app.access_labels());
         let tree = self.surface.accessibility();
         shown.adapter.update_if_active(|| bridge.update(tree));
     }
