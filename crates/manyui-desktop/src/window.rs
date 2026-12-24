@@ -1,0 +1,396 @@
+// SPDX-FileCopyrightText: 2026 Sébastien Celles
+// SPDX-License-Identifier: MIT
+
+//! The window: `winit` events in, `softbuffer` buffers out. Thin glue
+//! around [`Surface`], which holds every decision.
+//!
+//! The window opens on Wayland or X11, whichever `winit` finds. It
+//! presents the canvas with `softbuffer`, copying only the damage
+//! ([`softbuffer::Buffer::present_with_damage`]). The compositor draws the
+//! mouse cursor: the renderer's own sprite is never used. No desktop
+//! setting is read: the application supplies the theme.
+
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use manyui_core::Labels;
+use manyui_raster::PixelRect;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::ModifiersState;
+use winit::window::{Window, WindowId};
+
+use crate::keys::{decode, KeyEvent};
+use crate::surface::{DrawError, Input, PlatformError, PresentError, PresentTarget, Surface};
+use crate::theme::Theme;
+
+/// Consecutive failed presents after which the window gives up.
+const MAX_PRESENT_FAILURES: u32 = 3;
+
+/// Whether the application goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Keep the window.
+    Continue,
+    /// Close the window and return from [`run`].
+    Quit,
+}
+
+/// The application behind a window. Every method gets the surface to show
+/// documents on ([`Surface::show`]) and to change the theme.
+pub trait Application {
+    /// The labels the renderer draws with (OK, Back, marks).
+    fn labels(&self) -> Labels<'_>;
+
+    /// The window is open: show the first document.
+    fn start(&mut self, surface: &mut Surface) -> Control;
+
+    /// A key, click or wheel event gave something other than
+    /// [`Input::Ignored`].
+    fn input(&mut self, surface: &mut Surface, input: Input) -> Control;
+
+    /// The renderer refused the document ([`DrawError::Refused`]): the
+    /// window shows its background. The application may show another
+    /// document, such as a message; by default it does nothing.
+    fn draw_failed(&mut self, surface: &mut Surface, error: DrawError) -> Control {
+        let _ = (surface, error);
+        Control::Continue
+    }
+
+    /// How often [`Application::poll`] is called, if ever: for work done
+    /// meanwhile, such as a scan.
+    fn poll_interval(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Called every [`Application::poll_interval`].
+    fn poll(&mut self, surface: &mut Surface) -> Control {
+        let _ = surface;
+        Control::Continue
+    }
+}
+
+/// How the window opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowOptions {
+    /// The window's title (public text).
+    pub title: String,
+    /// The first size, in logical pixels.
+    pub size: (u32, u32),
+    /// The first theme.
+    pub theme: Theme,
+    /// The product shown in the header, if any (public text).
+    pub product: Option<String>,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            title: "ManyUI".into(),
+            size: (1024, 768),
+            theme: Theme::default(),
+            product: None,
+        }
+    }
+}
+
+/// Why the window could not run. Never contains document text.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum RunError {
+    /// The embedded font cannot be read.
+    Font,
+    /// No event loop: no Wayland or X11 display, or one already ran.
+    EventLoop(winit::error::EventLoopError),
+    /// The window could not be created.
+    Window(winit::error::OsError),
+    /// `softbuffer` could not use the window.
+    Buffer(softbuffer::SoftBufferError),
+    /// Presenting failed repeatedly.
+    Present,
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Font => f.write_str("the embedded font cannot be read"),
+            Self::EventLoop(error) => write!(f, "no event loop: {error}"),
+            Self::Window(error) => write!(f, "cannot create the window: {error}"),
+            Self::Buffer(error) => write!(f, "cannot present to the window: {error}"),
+            Self::Present => f.write_str("presenting to the window failed repeatedly"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// Open a window and run `app` in it until it quits or the window is
+/// closed. Must be called on the main thread.
+///
+/// # Errors
+///
+/// See [`RunError`].
+pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError> {
+    let mut surface = Surface::new(options.theme).map_err(|_| RunError::Font)?;
+    surface.set_product(options.product.clone());
+    let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut handler = Handler {
+        app,
+        options,
+        surface,
+        window: None,
+        started: false,
+        modifiers: ModifiersState::empty(),
+        clock: Instant::now(),
+        next_poll: None,
+        failures: 0,
+        error: None,
+    };
+    event_loop
+        .run_app(&mut handler)
+        .map_err(RunError::EventLoop)?;
+    handler.error.map_or(Ok(()), Err)
+}
+
+/// A window and its `softbuffer` surface.
+struct Shown {
+    window: Rc<Window>,
+    // Kept for as long as the surface.
+    _context: softbuffer::Context<Rc<Window>>,
+    buffers: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    size: (u32, u32),
+}
+
+impl PresentTarget for Shown {
+    fn present(
+        &mut self,
+        width: u32,
+        height: u32,
+        fill: &mut dyn FnMut(u8, &mut [u32]) -> Vec<PixelRect>,
+    ) -> Result<(), PlatformError> {
+        let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+            return Err(PlatformError);
+        };
+        if self.size != (width, height) {
+            self.buffers.resize(w, h).map_err(|_| PlatformError)?;
+            self.size = (width, height);
+        }
+        let mut buffer = self.buffers.buffer_mut().map_err(|_| PlatformError)?;
+        let age = buffer.age();
+        let rects = fill(age, &mut buffer);
+        let damage: Vec<softbuffer::Rect> = rects
+            .iter()
+            .filter_map(|rect| {
+                Some(softbuffer::Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: NonZeroU32::new(rect.width)?,
+                    height: NonZeroU32::new(rect.height)?,
+                })
+            })
+            .collect();
+        if damage.is_empty() {
+            buffer.present()
+        } else {
+            buffer.present_with_damage(&damage)
+        }
+        .map_err(|_| PlatformError)
+    }
+}
+
+struct Handler<A> {
+    app: A,
+    options: WindowOptions,
+    surface: Surface,
+    window: Option<Shown>,
+    started: bool,
+    modifiers: ModifiersState,
+    clock: Instant,
+    next_poll: Option<Instant>,
+    failures: u32,
+    error: Option<RunError>,
+}
+
+impl<A: Application> Handler<A> {
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), RunError> {
+        let (width, height) = self.options.size;
+        let attributes = Window::default_attributes()
+            .with_title(self.options.title.clone())
+            .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
+        let window = Rc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(RunError::Window)?,
+        );
+        let context = softbuffer::Context::new(window.clone()).map_err(RunError::Buffer)?;
+        let buffers =
+            softbuffer::Surface::new(&context, window.clone()).map_err(RunError::Buffer)?;
+        let size = window.inner_size();
+        self.surface
+            .resize(size.width, size.height, window.scale_factor());
+        self.window = Some(Shown {
+            window,
+            _context: context,
+            buffers,
+            size: (0, 0),
+        });
+        Ok(())
+    }
+
+    /// Carry out what the application asked, then ask for a frame if the
+    /// surface changed.
+    fn after(&mut self, event_loop: &ActiveEventLoop, control: Control) {
+        if control == Control::Quit {
+            event_loop.exit();
+            return;
+        }
+        if self.surface.needs_redraw() {
+            if let Some(shown) = &self.window {
+                shown.window.request_redraw();
+            }
+        }
+    }
+
+    fn input(&mut self, event_loop: &ActiveEventLoop, input: Input) {
+        let control = match input {
+            Input::Ignored => Control::Continue,
+            input => self.app.input(&mut self.surface, input),
+        };
+        self.after(event_loop, control);
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        let mut control = Control::Continue;
+        match self.surface.draw(&self.app.labels()) {
+            Ok(()) | Err(DrawError::NoDocument | DrawError::NoCanvas) => {}
+            Err(error) => control = self.app.draw_failed(&mut self.surface, error),
+        }
+        if let Some(shown) = &mut self.window {
+            match self.surface.present(shown) {
+                Err(PresentError::Platform) => {
+                    self.failures += 1;
+                    if self.failures >= MAX_PRESENT_FAILURES {
+                        self.error = Some(RunError::Present);
+                        event_loop.exit();
+                        return;
+                    }
+                }
+                _ => self.failures = 0,
+            }
+        }
+        self.after(event_loop, control);
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+impl<A: Application> ApplicationHandler for Handler<A> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(error) = self.open(event_loop) {
+                self.error = Some(error);
+                event_loop.exit();
+                return;
+            }
+        }
+        let control = if self.started {
+            Control::Continue
+        } else {
+            self.started = true;
+            self.app.start(&mut self.surface)
+        };
+        self.surface.request_redraw();
+        self.after(event_loop, control);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                let factor = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |shown| shown.window.scale_factor());
+                self.surface.resize(size.width, size.height, factor);
+                self.after(event_loop, Control::Continue);
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(shown) = &self.window {
+                    let size = shown.window.inner_size();
+                    self.surface.resize(size.width, size.height, scale_factor);
+                }
+                self.after(event_loop, Control::Continue);
+            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            WindowEvent::Focused(_) => {
+                // Keyboard focus changed: keys wait for a new frame.
+                self.surface.invalidate();
+                self.after(event_loop, Control::Continue);
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::Ime(ime) => {
+                let composing = matches!(&ime, Ime::Preedit(text, _) if !text.is_empty());
+                self.surface.set_composing(composing);
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                let input = self.surface.key(KeyEvent {
+                    key: decode(&event.logical_key, self.modifiers),
+                    pressed: event.state == ElementState::Pressed,
+                    repeat: event.repeat,
+                    synthetic: is_synthetic,
+                });
+                self.input(event_loop, input);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.surface.pointer_moved(position.x, position.y);
+            }
+            WindowEvent::CursorLeft { .. } => self.surface.pointer_left(),
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let now = self.now_ms();
+                let input = self.surface.button(state == ElementState::Pressed, now);
+                self.input(event_loop, input);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let input = match delta {
+                    MouseScrollDelta::LineDelta(_, steps) => {
+                        self.surface.wheel_steps(f64::from(steps))
+                    }
+                    MouseScrollDelta::PixelDelta(position) => self.surface.wheel_pixels(position.y),
+                };
+                self.input(event_loop, input);
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(interval) = self.app.poll_interval() else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        let now = Instant::now();
+        let due = *self.next_poll.get_or_insert(now + interval);
+        if now >= due {
+            self.next_poll = Some(now + interval);
+            let control = self.app.poll(&mut self.surface);
+            self.after(event_loop, control);
+        }
+        if let Some(next) = self.next_poll {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        }
+    }
+}

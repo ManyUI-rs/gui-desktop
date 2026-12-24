@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Sébastien Celles
+# SPDX-License-Identifier: MIT
+
+[workspace]
+resolver = "2"
+members = ["crates/manyui-desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+repository = "https://github.com/ManyUI-rs/gui-desktop.git"
