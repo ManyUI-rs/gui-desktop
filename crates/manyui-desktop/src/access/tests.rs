@@ -303,7 +303,10 @@ fn a_form_maps_roles_names_values_states_and_bounds() {
     assert_eq!(update.focus, a_id);
     assert_eq!(a.label(), Some("Choice a"));
     assert_eq!(a.is_selected(), Some(true));
-    assert_eq!((a.position_in_set(), a.size_of_set()), (Some(1), Some(2)));
+    // Zero-based for AccessKit; the set's size on its container.
+    assert_eq!(a.position_in_set(), Some(0));
+    assert_eq!(a.size_of_set(), None);
+    assert_eq!(window.size_of_set(), Some(2));
     assert!(a.supports_action(Action::Focus));
     assert!(a.supports_action(Action::Click));
     let (_, off) = node(&update, &bridge, "choice:off");
@@ -325,22 +328,22 @@ fn tree_rows_give_level_position_expansion_and_toggle_actions() {
     let (_, tree) = node(&update, &bridge, "widget:tree");
     assert_eq!(tree.role(), AkRole::Tree);
     assert_eq!(tree.row_count(), Some(3));
+    assert_eq!(tree.size_of_set(), Some(3));
     assert_eq!(tree.column_count(), Some(2));
     let (home_id, home) = node(&update, &bridge, "item:tree//home");
     assert_eq!(update.focus, home_id);
     assert_eq!(home.role(), AkRole::TreeItem);
     assert_eq!(home.label(), Some("home, Size: 4 kB"));
-    assert_eq!(home.level(), Some(1));
-    assert_eq!(
-        (home.position_in_set(), home.size_of_set()),
-        (Some(1), Some(3))
-    );
+    // Zero-based for AccessKit: the first row of the top level.
+    assert_eq!(home.level(), Some(0));
+    assert_eq!(home.position_in_set(), Some(0));
     assert_eq!(home.is_expanded(), Some(true));
     assert_eq!(home.is_selected(), Some(true));
     assert!(home.supports_action(Action::Collapse));
     assert!(!home.supports_action(Action::Expand));
     let (docs_id, docs) = node(&update, &bridge, "item:tree//home/docs");
-    assert_eq!(docs.level(), Some(2));
+    assert_eq!(docs.level(), Some(1));
+    assert_eq!(docs.position_in_set(), Some(1));
     assert_eq!(docs.is_expanded(), Some(false));
     assert_eq!(docs.is_selected(), Some(false));
     assert!(docs.supports_action(Action::Expand));
@@ -397,6 +400,7 @@ fn tiles_are_a_list_holding_the_selected_tile() {
         (AkRole::List, Some("Map of the files"))
     );
     assert_eq!(tiles.children().len(), 1);
+    assert_eq!(tiles.size_of_set(), Some(2));
     let (tile_id, tile) = node(&update, &bridge, "item:tiles//home/docs");
     assert_eq!(tiles.children(), [tile_id]);
     assert_eq!(update.focus, tile_id);

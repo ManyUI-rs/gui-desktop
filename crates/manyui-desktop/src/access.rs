@@ -90,9 +90,22 @@ impl AccessBridge {
             };
         }
         let ids: Vec<NodeId> = nodes.iter().map(|node| self.id(&node.key)).collect();
+        // AccessKit reads the size of a set on its container: the parent
+        // of the items with a position.
+        let mut set_sizes: Vec<Option<usize>> = vec![None; nodes.len()];
+        for (parent, node) in nodes.iter().enumerate() {
+            let size = node
+                .children
+                .iter()
+                .find_map(|child| nodes.get(*child)?.position.map(|(_, size)| size));
+            set_sizes[parent] = size;
+        }
         let mut update = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             let mut out = map_node(node);
+            if let Some(size) = set_sizes[index] {
+                out.set_size_of_set(size);
+            }
             out.set_children(
                 node.children
                     .iter()
@@ -215,8 +228,9 @@ fn map_node(node: &AccessNode) -> Node {
             _ => out.set_description(description.clone()),
         }
     }
+    // AccessKit levels and positions are zero-based; the raster's from 1.
     if node.role == Role::Heading {
-        out.set_level(1);
+        out.set_level(0);
     }
     if let Some(bounds) = node.bounds {
         out.set_bounds(Rect {
@@ -239,11 +253,10 @@ fn map_node(node: &AccessNode) -> Node {
         out.set_toggled(Toggled::from(checked));
     }
     if let Some(level) = node.level {
-        out.set_level(level);
+        out.set_level(level.saturating_sub(1));
     }
-    if let Some((position, size)) = node.position {
-        out.set_position_in_set(position);
-        out.set_size_of_set(size);
+    if let Some((position, _)) = node.position {
+        out.set_position_in_set(position.saturating_sub(1));
         if matches!(node.role, Role::TreeItem | Role::Row) {
             out.set_row_index(position.saturating_sub(1));
         }
