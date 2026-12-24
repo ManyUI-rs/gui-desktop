@@ -9,22 +9,54 @@ Design: `specification-gui-desktop/architecture/desktop-backend.md`.
 
 ## Status
 
-Stage 3: the window, presentation, keyboard and pointer, and trees,
-tables and tiles.
+Stages 3 and 5: the window, presentation, keyboard and pointer, trees,
+tables and tiles, and assistive technology through AccessKit.
 
-- **Not yet exposed to assistive technology.** Screen readers see nothing
-  of the window. AccessKit is stage 5 of the design; until then, do not use
-  this backend for a product that relies on assistive technology.
+- **Assistive technology: tested headless only so far.** The tree and the
+  actions are covered by headless tests; a session with a real screen
+  reader (Orca over AT-SPI) is still to be run before relying on it.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`49c18fa`) refuses a frame
+- **Whole frames or nothing.** `manyui-raster` (`1498ed0`) refuses a frame
   holding right-to-left text or a control character anywhere (a row, a
   header, a tile label), and by default one holding a character its
   embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
   background and the application is told (`Application::draw_failed`). A
   host showing arbitrary names (files, hosts) opts in to drawing such
   characters as U+FFFD: `Surface::set_missing_glyphs(MissingGlyphs::Replace)`.
+
+## Assistive technology
+
+`manyui-raster` builds an accessibility tree with every frame it draws,
+from the public document only. The surface keeps it with the frame and
+publishes it only once that frame is presented (`Surface::accessibility`),
+as with the frame's pointer targets; the window gives it whole to
+`accesskit_winit` after each presented frame (AT-SPI on Linux), and the
+window alone, named by its title, while the background is shown.
+
+- Roles: the window, the title (heading), texts (label), groups, links,
+  buttons (choices drawn as buttons, OK, Back), list items (choices drawn
+  as rows), progress bars (value and range), masked fields (password
+  input, value "masked field, N characters": never content), trees and
+  their rows (level, position in set, expanded, selected), tables (row and
+  column counts), header rows, column headers (sort direction), rows and
+  cells, tiles (a list holding the selected tile, named with its label and
+  detail).
+- Bounds in window pixels; focus is the controller's focus as the
+  presented frame drew it.
+- Actions (`Surface::access_action`): focus and scroll into view point at
+  the node as a pointer press does; click presses it as Enter does once a
+  presented frame shows it focused, pointing at it first otherwise
+  (`Surface::run_queued` after the next presented frame); expand and
+  collapse use the row's expander the same way. All go through the gate:
+  nothing acts on a frame not presented, and one action per frame as with
+  keys.
+
+`accesskit` (MIT OR Apache-2.0) and `accesskit_winit` (Apache-2.0) bring
+`zbus` 5 and the `atspi` crates (MIT, or MIT OR Apache-2.0); three of the
+`zbus` value crates are flagged unmaintained (no vulnerability) and
+ignored in `deny.toml` with their reason.
 
 ## Trees, tables and tiles
 

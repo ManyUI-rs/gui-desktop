@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `manyui-raster` pinned at `49c18fa`: trees, tables and tiles are drawn
-  instead of refused.
+- `manyui-raster` pinned at `1498ed0` (`feat/accessibility`): trees,
+  tables and tiles are drawn instead of refused, and each frame comes with
+  its accessibility tree.
 
 ### Added
 
+- Assistive technology through AccessKit (MUI-053 stage 5): the window
+  gives `accesskit_winit` the accessibility tree of each presented frame
+  (`AccessBridge`, `Surface::accessibility`), focus following the
+  controller's; focus, click, expand, collapse and scroll into view come
+  back as `AccessAction` through the same gate as keys and clicks
+  (`Surface::access_action`, `Surface::run_queued`). The window is created
+  hidden and shown once the adapter exists. `deny.toml` ignores the
+  unmaintained `zvariant`, `zbus_names` and `zvariant_derive` advisories
+  (no vulnerability) with their reason.
 - Trees, tables and tiles (MUI-024 to MUI-031): `Input::Intent` with an
   intent checked against the document shown; Left and Right, `s` and `S`
   on a table and Backspace on tiles go to the focused collection;

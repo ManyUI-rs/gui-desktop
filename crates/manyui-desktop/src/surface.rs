@@ -19,10 +19,11 @@
 
 use manyui_core::{Document, ItemIntent, Labels, Select, Widget};
 use manyui_raster::{
-    Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
+    AccessTree, Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
     MissingGlyphs, PixelRect, RasterKey, RasterOutcome, Scale, Target, Targets,
 };
 
+use crate::access::AccessAction;
 use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
 use crate::keys::{Key, KeyEvent, KeyFilter};
@@ -176,10 +177,16 @@ pub struct Surface {
     window: Option<(u32, u32, f64)>,
     renderer: Option<GraphicalRenderer>,
     gate: Option<ControllerGate>,
-    /// The frame drawn on the canvas and not yet presented.
-    pending: Option<(FrameToken, Targets)>,
+    /// The frame drawn on the canvas and not yet presented, with its
+    /// pointer targets and accessibility tree.
+    pending: Option<(FrameToken, Targets, AccessTree)>,
     /// The targets of the frame on screen.
     shown: Option<Targets>,
+    /// The accessibility tree of the frame on screen.
+    access: Option<AccessTree>,
+    /// An action of assistive technology waiting for the frame that shows
+    /// its node focused: the node's key and the action.
+    queued: Option<(String, AccessAction)>,
     /// The canvas holds a frame that must not be shown: present the
     /// background instead.
     blank: bool,
@@ -223,6 +230,8 @@ impl Surface {
             gate: None,
             pending: None,
             shown: None,
+            access: None,
+            queued: None,
             blank: true,
             history: DamageHistory::new(),
             clicks: Clicks::new(),
@@ -479,6 +488,7 @@ impl Surface {
             gate.invalidate();
         }
         self.pending = None;
+        self.queued = None;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
@@ -503,7 +513,11 @@ impl Surface {
         };
         match renderer.draw(gate, labels) {
             Ok(token) => {
-                self.pending = Some((token, renderer.targets().clone()));
+                self.pending = Some((
+                    token,
+                    renderer.targets().clone(),
+                    renderer.accessibility().clone(),
+                ));
                 self.blank = false;
                 Ok(())
             }
@@ -560,18 +574,23 @@ impl Surface {
             self.history.reset();
             renderer.repaint_all();
             self.shown = None;
+            self.access = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
         if self.blank {
             self.shown = None;
+            self.access = None;
+            self.queued = None;
             return Ok(Presented::Background);
         }
-        let Some((token, targets)) = self.pending.take() else {
+        let Some((token, targets, access)) = self.pending.take() else {
             return Ok(Presented::Again);
         };
-        // The frame is on screen: clicks are tested against what it drew.
+        // The frame is on screen: clicks are tested against what it drew,
+        // assistive technology reads what it drew.
         self.shown = Some(targets);
+        self.access = Some(access);
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -582,6 +601,90 @@ impl Surface {
                 Err(PresentError::Gate(error))
             }
         }
+    }
+
+    /// The accessibility tree of the frame on screen, once one is
+    /// presented: what assistive technology is given
+    /// ([`crate::access::AccessBridge`]). `None` while the background is
+    /// shown.
+    #[must_use]
+    pub fn accessibility(&self) -> Option<&AccessTree> {
+        self.access.as_ref()
+    }
+
+    /// An action of assistive technology on the node `key` of the tree on
+    /// screen ([`Self::accessibility`]), as the keys and clicks the person
+    /// could give, through the same gate (MUI-022, MUI-052): nothing acts
+    /// on a frame not presented.
+    ///
+    /// Focus and scroll into view point at the node, as a pointer press
+    /// does. Click presses the node when the frame on screen shows it
+    /// focused, as Enter does; otherwise it points at it first and presses
+    /// once a presented frame shows it focused ([`Self::run_queued`]).
+    /// Expand and collapse go through the row's expander the same way, and
+    /// only when the row is not already in that state. Anything else, a
+    /// node without a target, or one not in the tree on screen, is
+    /// [`Input::Ignored`].
+    pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
+        self.queued = None;
+        self.clicks.reset();
+        let Some(node) = self.access.as_ref().and_then(|tree| tree.get(key)) else {
+            return Input::Ignored;
+        };
+        let Some(target) = node.target else {
+            return Input::Ignored;
+        };
+        let focused = node.focused;
+        let press = match action {
+            AccessAction::Focus | AccessAction::ScrollIntoView => {
+                return if node.actions.focus {
+                    self.handle(RasterKey::Point(target))
+                } else {
+                    Input::Ignored
+                };
+            }
+            AccessAction::Click if node.actions.click && !node.disabled => target,
+            AccessAction::Expand | AccessAction::Collapse => {
+                let wanted = action == AccessAction::Expand;
+                match (node.actions.toggle, node.expanded, target) {
+                    (true, Some(expanded), Target::Item { collection, index })
+                        if expanded != wanted =>
+                    {
+                        Target::Expander { collection, index }
+                    }
+                    _ => return Input::Ignored,
+                }
+            }
+            AccessAction::Click => return Input::Ignored,
+        };
+        if focused {
+            return self.handle(RasterKey::Press(press));
+        }
+        let input = self.handle(RasterKey::Point(target));
+        if !matches!(input, Input::Refused(_) | Input::Ignored) {
+            self.queued = Some((key.to_owned(), action));
+        }
+        input
+    }
+
+    /// The action of assistive technology waiting for a frame that shows
+    /// its node focused ([`Self::access_action`]): call after each present
+    /// that gave [`Presented::Frame`]. It acts if the frame on screen shows
+    /// that node focused, and is dropped otherwise. A key, a click or
+    /// another screen drops it too.
+    pub fn run_queued(&mut self) -> Input {
+        let Some((key, action)) = self.queued.take() else {
+            return Input::Ignored;
+        };
+        let focused = self
+            .access
+            .as_ref()
+            .and_then(|tree| tree.get(&key))
+            .is_some_and(|node| node.focused);
+        if !focused {
+            return Input::Ignored;
+        }
+        self.access_action(&key, action)
     }
 
     /// The pointer targets of the frame on screen.
@@ -617,6 +720,7 @@ impl Surface {
         let Some(key) = self.keys.accept(event) else {
             return Input::Ignored;
         };
+        self.queued = None;
         self.clicks.reset();
         match key.raster().or_else(|| self.collection_key(key)) {
             Some(raster) => self.handle(raster),
@@ -663,6 +767,7 @@ impl Surface {
     /// twice (MUI-052). Hit-tested against the frame on screen only.
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
         let target = self.pointed();
+        self.queued = None;
         let key = if pressed {
             self.clicks.press(target, now_ms)
         } else {
@@ -747,6 +852,7 @@ impl Surface {
         if !same {
             self.clicks.reset();
             self.wheel.reset();
+            self.queued = None;
         }
     }
 
@@ -787,6 +893,7 @@ impl Surface {
         }
         self.history.reset();
         self.shown = None;
+        self.access = None;
         let size = self.size();
         self.pointer = self
             .pointer
@@ -830,6 +937,8 @@ fn has_slot(document: &Document) -> bool {
     false
 }
 
+#[cfg(test)]
+mod access_tests;
 #[cfg(test)]
 mod collection_tests;
 #[cfg(test)]

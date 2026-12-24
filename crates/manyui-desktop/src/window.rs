@@ -9,6 +9,12 @@
 //! ([`softbuffer::Buffer::present_with_damage`]). The compositor draws the
 //! mouse cursor: the renderer's own sprite is never used. No desktop
 //! setting is read: the application supplies the theme.
+//!
+//! The window is exposed to assistive technology with `accesskit_winit`
+//! (AT-SPI on Linux): the adapter is created before the window is shown,
+//! the tree of each presented frame is given after its present, and the
+//! actions asked come back through the event loop to
+//! [`Surface::access_action`].
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -19,12 +25,15 @@ use manyui_raster::PixelRect;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
+use crate::access::AccessBridge;
 use crate::keys::{decode, KeyEvent};
-use crate::surface::{DrawError, Input, PlatformError, PresentError, PresentTarget, Surface};
+use crate::surface::{
+    DrawError, Input, PlatformError, PresentError, PresentTarget, Presented, Surface,
+};
 use crate::theme::Theme;
 
 /// Consecutive failed presents after which the window gives up.
@@ -139,10 +148,14 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
     // Opened on the first copy only.
     #[cfg(feature = "clipboard")]
     surface.set_clipboard(Some(Box::new(crate::clipboard::SystemClipboard::new())));
-    let event_loop = EventLoop::new().map_err(RunError::EventLoop)?;
+    let event_loop = EventLoop::<accesskit_winit::Event>::with_user_event()
+        .build()
+        .map_err(RunError::EventLoop)?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut handler = Handler {
         app,
+        bridge: AccessBridge::new(&options.title),
+        proxy: event_loop.create_proxy(),
         options,
         surface,
         window: None,
@@ -159,9 +172,10 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
     handler.error.map_or(Ok(()), Err)
 }
 
-/// A window and its `softbuffer` surface.
+/// A window, its `softbuffer` surface and its AccessKit adapter.
 struct Shown {
     window: Rc<Window>,
+    adapter: accesskit_winit::Adapter,
     // Kept for as long as the surface.
     _context: softbuffer::Context<Rc<Window>>,
     buffers: softbuffer::Surface<Rc<Window>, Rc<Window>>,
@@ -207,6 +221,8 @@ impl PresentTarget for Shown {
 
 struct Handler<A> {
     app: A,
+    bridge: AccessBridge,
+    proxy: EventLoopProxy<accesskit_winit::Event>,
     options: WindowOptions,
     surface: Surface,
     window: Option<Shown>,
@@ -223,11 +239,18 @@ impl<A: Application> Handler<A> {
         let (width, height) = self.options.size;
         let attributes = Window::default_attributes()
             .with_title(self.options.title.clone())
-            .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
+            .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
+            // Shown once the AccessKit adapter exists, as it requires.
+            .with_visible(false);
         let window = Rc::new(
             event_loop
                 .create_window(attributes)
                 .map_err(RunError::Window)?,
+        );
+        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
+            event_loop,
+            &window,
+            self.proxy.clone(),
         );
         let context = softbuffer::Context::new(window.clone()).map_err(RunError::Buffer)?;
         let buffers =
@@ -235,8 +258,10 @@ impl<A: Application> Handler<A> {
         let size = window.inner_size();
         self.surface
             .resize(size.width, size.height, window.scale_factor());
+        window.set_visible(true);
         self.window = Some(Shown {
             window,
+            adapter,
             _context: context,
             buffers,
             size: (0, 0),
@@ -272,8 +297,10 @@ impl<A: Application> Handler<A> {
             Ok(()) | Err(DrawError::NoDocument | DrawError::NoCanvas) => {}
             Err(error) => control = self.app.draw_failed(&mut self.surface, error),
         }
+        let mut queued = Input::Ignored;
         if let Some(shown) = &mut self.window {
-            match self.surface.present(shown) {
+            let presented = self.surface.present(shown);
+            match presented {
                 Err(PresentError::Platform) => {
                     self.failures += 1;
                     if self.failures >= MAX_PRESENT_FAILURES {
@@ -284,8 +311,29 @@ impl<A: Application> Handler<A> {
                 }
                 _ => self.failures = 0,
             }
+            if !matches!(presented, Ok(Presented::Again)) {
+                // The tree of the frame now on screen, or the window alone.
+                self.publish();
+            }
+            if presented == Ok(Presented::Frame) {
+                queued = self.surface.run_queued();
+            }
         }
-        self.after(event_loop, control);
+        if control == Control::Continue && queued != Input::Ignored {
+            self.input(event_loop, queued);
+        } else {
+            self.after(event_loop, control);
+        }
+    }
+
+    /// Give assistive technology the tree of the frame on screen.
+    fn publish(&mut self) {
+        let Some(shown) = &mut self.window else {
+            return;
+        };
+        let bridge = &mut self.bridge;
+        let tree = self.surface.accessibility();
+        shown.adapter.update_if_active(|| bridge.update(tree));
     }
 
     fn now_ms(&self) -> u64 {
@@ -293,7 +341,7 @@ impl<A: Application> Handler<A> {
     }
 }
 
-impl<A: Application> ApplicationHandler for Handler<A> {
+impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             if let Err(error) = self.open(event_loop) {
@@ -313,6 +361,9 @@ impl<A: Application> ApplicationHandler for Handler<A> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(shown) = &mut self.window {
+            shown.adapter.process_event(&shown.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -377,6 +428,23 @@ impl<A: Application> ApplicationHandler for Handler<A> {
                 self.input(event_loop, input);
             }
             _ => {}
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+        match event.window_event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => self.publish(),
+            accesskit_winit::WindowEvent::ActionRequested(request) => {
+                let input = match self.bridge.request(&request) {
+                    Some((key, action)) => {
+                        let key = key.to_owned();
+                        self.surface.access_action(&key, action)
+                    }
+                    None => Input::Ignored,
+                };
+                self.input(event_loop, input);
+            }
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
         }
     }
 

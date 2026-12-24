@@ -54,10 +54,19 @@
 //! names opts in to drawing such characters as U+FFFD
 //! ([`Surface::set_missing_glyphs`] with [`MissingGlyphs::Replace`]).
 //!
+//! # Assistive technology
+//!
+//! Each frame drawn comes with its accessibility tree
+//! ([`manyui_raster::AccessTree`]); the surface publishes it only once the
+//! frame is presented ([`Surface::accessibility`]) and the window gives it
+//! to AccessKit (AT-SPI on Linux) after every presented frame, focus
+//! following the controller's ([`access`]). What assistive technology asks
+//! (focus, click, expand, collapse, scroll into view) goes through the same
+//! gate as keys and clicks ([`Surface::access_action`]).
+//!
 //! # Not yet
 //!
-//! The window is not exposed to assistive technology yet (AccessKit is
-//! stage 5 of the design). No About screen and no page keys of its own.
+//! No About screen and no page keys of its own.
 //! No network, no files, no privileges: the application acts on what the
 //! surface returns.
 //!
@@ -66,6 +75,7 @@
 //! `manyui-raster` embeds Noto Sans under the SIL Open Font License 1.1:
 //! ship [`manyui_raster::NOTO_SANS_NOTICE`] with any binary.
 
+pub mod access;
 pub mod clipboard;
 pub mod damage;
 pub mod keys;
@@ -75,6 +85,7 @@ pub mod theme;
 pub mod wheel;
 mod window;
 
+pub use access::{AccessAction, AccessBridge};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
 pub use keys::{decode, Key, KeyEvent, KeyFilter};
 pub use surface::{

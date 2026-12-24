@@ -14,7 +14,7 @@ pub(super) struct Memory {
     size: (u32, u32),
     next: usize,
     frame: u64,
-    fail: bool,
+    pub(super) fail: bool,
     /// What the compositor shows: the last buffer presented.
     screen: Vec<u32>,
     /// Damage of each present.
@@ -65,7 +65,7 @@ impl PresentTarget for Memory {
     }
 }
 
-fn choice(id: &str) -> Widget {
+pub(super) fn choice(id: &str) -> Widget {
     Widget::Choice(Choice {
         id: id.into(),
         label: format!("Choice {id}"),
@@ -73,7 +73,7 @@ fn choice(id: &str) -> Widget {
     })
 }
 
-fn document(screen: &str, children: Vec<Widget>) -> Document {
+pub(super) fn document(screen: &str, children: Vec<Widget>) -> Document {
     Document::new(
         screen.into(),
         "Title".into(),
@@ -86,11 +86,11 @@ fn document(screen: &str, children: Vec<Widget>) -> Document {
     .unwrap()
 }
 
-fn choices() -> Document {
+pub(super) fn choices() -> Document {
     document("s", vec![choice("a"), choice("b"), choice("c")])
 }
 
-fn surface(doc: Document) -> Surface {
+pub(super) fn surface(doc: Document) -> Surface {
     let mut surface = Surface::new(Theme::default()).unwrap();
     surface.resize(800, 600, 1.0);
     surface.show(doc).unwrap();
@@ -111,7 +111,7 @@ pub(super) fn key(key: Key) -> KeyEvent {
     }
 }
 
-fn select(choice: &str) -> Input {
+pub(super) fn select(choice: &str) -> Input {
     Input::Select(Select {
         screen_id: "s".into(),
         choice_id: choice.into(),

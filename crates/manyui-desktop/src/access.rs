@@ -1,0 +1,289 @@
+// SPDX-FileCopyrightText: 2026 Sébastien Celles
+// SPDX-License-Identifier: MIT
+
+//! The window's accessibility, through AccessKit (MUI-053, stage 5).
+//!
+//! `manyui-raster` builds a toolkit-independent tree with every frame it
+//! draws ([`manyui_raster::AccessTree`]). The [`Surface`](crate::Surface)
+//! keeps it with the frame and publishes it only once that frame is
+//! presented, as it does with the frame's pointer targets
+//! ([`Surface::accessibility`](crate::Surface::accessibility)).
+//! [`AccessBridge`] maps that tree to an AccessKit [`TreeUpdate`], which
+//! the window gives to `accesskit_winit` after each presented frame: AT-SPI
+//! on Linux.
+//!
+//! What assistive technology asks ([`ActionRequest`]) comes back as an
+//! [`AccessAction`] on a node's key, which
+//! [`Surface::access_action`](crate::Surface::access_action) turns into the
+//! keys a pointer would give, through the same gate: nothing acts on a
+//! frame not presented.
+//!
+//! Only public documents reach the tree: a masked field says it is masked
+//! and how many characters it holds, never its content.
+
+use std::collections::HashMap;
+
+use accesskit::{
+    Action, ActionRequest, Node, NodeId, Rect, Role as AkRole, SortDirection, Toggled, TreeId,
+    TreeInfo, TreeUpdate,
+};
+use manyui_raster::{AccessNode, AccessTree, Role};
+
+/// The key of the window node, root of every tree.
+const WINDOW: &str = "window";
+
+/// What assistive technology asked of a node, in the terms of the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessAction {
+    /// Focus it, as a pointer press does.
+    Focus,
+    /// Press it: a button, a choice, a row or the selected tile, as Enter
+    /// on it once it has the focus.
+    Click,
+    /// Expand a collapsed tree row, as its expander does.
+    Expand,
+    /// Collapse an expanded tree row, as its expander does.
+    Collapse,
+    /// Bring it into view: it takes the focus, which the controller scrolls
+    /// into view.
+    ScrollIntoView,
+}
+
+/// Maps the trees of presented frames to AccessKit, with node IDs stable
+/// across frames for the same key (widget, item, choice).
+#[derive(Debug)]
+pub struct AccessBridge {
+    title: String,
+    ids: HashMap<String, NodeId>,
+    keys: HashMap<NodeId, String>,
+    next: u64,
+}
+
+impl AccessBridge {
+    /// A bridge for a window titled `title` (public text): the window's
+    /// name until a frame is presented.
+    #[must_use]
+    pub fn new(title: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            ids: HashMap::new(),
+            keys: HashMap::new(),
+            next: 0,
+        }
+    }
+
+    /// The whole tree of the frame presented, or the window alone when
+    /// none is (`None`, or a tree without nodes: the background is shown).
+    /// Every update is whole: the tree and its focus.
+    pub fn update(&mut self, tree: Option<&AccessTree>) -> TreeUpdate {
+        let nodes = tree.map_or(&[][..], AccessTree::nodes);
+        let root = self.id(WINDOW);
+        if nodes.is_empty() {
+            self.keep(&[WINDOW]);
+            let mut window = Node::new(AkRole::Window);
+            window.set_label(self.title.clone());
+            return TreeUpdate {
+                nodes: vec![(root, window)],
+                tree: Some(tree_info(root)),
+                tree_id: TreeId::ROOT,
+                focus: root,
+            };
+        }
+        let ids: Vec<NodeId> = nodes.iter().map(|node| self.id(&node.key)).collect();
+        let mut update = Vec::with_capacity(nodes.len());
+        for (index, node) in nodes.iter().enumerate() {
+            let mut out = map_node(node);
+            out.set_children(
+                node.children
+                    .iter()
+                    .filter_map(|child| ids.get(*child).copied())
+                    .collect::<Vec<_>>(),
+            );
+            if index == 0 && out.label().is_none_or(str::is_empty) {
+                out.set_label(self.title.clone());
+            }
+            update.push((ids[index], out));
+        }
+        let focus = tree
+            .and_then(AccessTree::focus)
+            .and_then(|node| self.ids.get(&node.key).copied())
+            .unwrap_or(ids[0]);
+        let keys: Vec<&str> = nodes.iter().map(|node| node.key.as_str()).collect();
+        self.keep(&keys);
+        TreeUpdate {
+            nodes: update,
+            tree: Some(tree_info(ids[0])),
+            tree_id: TreeId::ROOT,
+            focus,
+        }
+    }
+
+    /// The node key and action of `request`, when it is one the surface
+    /// handles, on a node of the last tree given.
+    #[must_use]
+    pub fn request(&self, request: &ActionRequest) -> Option<(&str, AccessAction)> {
+        if request.target_tree != TreeId::ROOT {
+            return None;
+        }
+        let action = match request.action {
+            Action::Focus => AccessAction::Focus,
+            Action::Click => AccessAction::Click,
+            Action::Expand => AccessAction::Expand,
+            Action::Collapse => AccessAction::Collapse,
+            Action::ScrollIntoView => AccessAction::ScrollIntoView,
+            _ => return None,
+        };
+        let key = self.keys.get(&request.target_node)?;
+        Some((key.as_str(), action))
+    }
+
+    /// The ID of `key`, given once for as long as the key stays in the
+    /// trees given.
+    fn id(&mut self, key: &str) -> NodeId {
+        if let Some(id) = self.ids.get(key) {
+            return *id;
+        }
+        let id = NodeId(self.next);
+        self.next += 1;
+        self.ids.insert(key.to_owned(), id);
+        self.keys.insert(id, key.to_owned());
+        id
+    }
+
+    /// Forget the keys that are not in `keys`: a later request for them
+    /// finds nothing. Their IDs are never given again.
+    fn keep(&mut self, keys: &[&str]) {
+        let keep: std::collections::HashSet<&str> = keys.iter().copied().collect();
+        self.ids.retain(|key, _| keep.contains(key.as_str()));
+        self.keys.retain(|_, key| keep.contains(key.as_str()));
+    }
+}
+
+fn tree_info(root: NodeId) -> TreeInfo {
+    let mut info = TreeInfo::new(root);
+    info.toolkit_name = Some("ManyUI-rs".into());
+    info.toolkit_version = Some(env!("CARGO_PKG_VERSION").into());
+    info
+}
+
+/// The AccessKit role of a raster role.
+#[must_use]
+pub fn role(role: Role) -> AkRole {
+    match role {
+        Role::Window => AkRole::Window,
+        Role::Heading => AkRole::Heading,
+        Role::Group => AkRole::Group,
+        Role::Link => AkRole::Link,
+        Role::Button => AkRole::Button,
+        Role::ListItem | Role::Tile => AkRole::ListItem,
+        Role::Progress => AkRole::ProgressIndicator,
+        Role::MaskedField => AkRole::PasswordInput,
+        Role::Tree => AkRole::Tree,
+        Role::TreeItem => AkRole::TreeItem,
+        Role::Table => AkRole::Table,
+        Role::Row => AkRole::Row,
+        Role::Cell => AkRole::Cell,
+        Role::ColumnHeader => AkRole::ColumnHeader,
+        Role::Tiles => AkRole::List,
+        // Role is non-exhaustive: text, and anything newer, is read as text.
+        _ => AkRole::Label,
+    }
+}
+
+/// One node, without its children.
+fn map_node(node: &AccessNode) -> Node {
+    let mut out = Node::new(role(node.role));
+    if node.role == Role::Text {
+        // A label's name is its value for AccessKit.
+        out.set_value(node.name.clone());
+    } else {
+        if !node.name.is_empty() {
+            out.set_label(node.name.clone());
+        }
+        if let Some(value) = &node.value {
+            out.set_value(value.clone());
+        }
+    }
+    if let Some(description) = &node.description {
+        match (node.role, description.as_str()) {
+            (Role::ColumnHeader, "ascending") => {
+                out.set_sort_direction(SortDirection::Ascending);
+            }
+            (Role::ColumnHeader, "descending") => {
+                out.set_sort_direction(SortDirection::Descending);
+            }
+            _ => out.set_description(description.clone()),
+        }
+    }
+    if node.role == Role::Heading {
+        out.set_level(1);
+    }
+    if let Some(bounds) = node.bounds {
+        out.set_bounds(Rect {
+            x0: f64::from(bounds.x),
+            y0: f64::from(bounds.y),
+            x1: f64::from(bounds.x) + f64::from(bounds.width),
+            y1: f64::from(bounds.y) + f64::from(bounds.height),
+        });
+    }
+    if let Some(selected) = node.selected {
+        out.set_selected(selected);
+    }
+    if let Some(expanded) = node.expanded {
+        out.set_expanded(expanded);
+    }
+    if node.disabled {
+        out.set_disabled();
+    }
+    if let Some(checked) = node.checked {
+        out.set_toggled(Toggled::from(checked));
+    }
+    if let Some(level) = node.level {
+        out.set_level(level);
+    }
+    if let Some((position, size)) = node.position {
+        out.set_position_in_set(position);
+        out.set_size_of_set(size);
+        if matches!(node.role, Role::TreeItem | Role::Row) {
+            out.set_row_index(position.saturating_sub(1));
+        }
+    }
+    if let Some(rows) = node.rows {
+        out.set_row_count(rows);
+    }
+    if let Some(columns) = node.columns {
+        out.set_column_count(columns);
+    }
+    if let Some(column) = node.column {
+        out.set_column_index(column);
+    }
+    if let Some((done, total)) = node.numeric {
+        // Amounts beyond 2^53 lose precision; the value says them exactly.
+        #[allow(clippy::cast_precision_loss)]
+        {
+            out.set_numeric_value(done as f64);
+            out.set_min_numeric_value(0.0);
+            if let Some(total) = total {
+                out.set_max_numeric_value(total as f64);
+            }
+        }
+    }
+    if node.actions.focus {
+        out.add_action(Action::Focus);
+        out.add_action(Action::ScrollIntoView);
+    }
+    if node.actions.click && !node.disabled {
+        out.add_action(Action::Click);
+    }
+    if node.actions.toggle {
+        match node.expanded {
+            Some(true) => out.add_action(Action::Collapse),
+            Some(false) => out.add_action(Action::Expand),
+            None => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

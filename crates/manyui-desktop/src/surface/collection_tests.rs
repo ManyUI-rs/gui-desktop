@@ -56,7 +56,7 @@ fn tree_widget() -> Widget {
     }
 }
 
-fn tree() -> Document {
+pub(super) fn tree() -> Document {
     Document::new("tree".into(), "Tree".into(), group(vec![tree_widget()]))
         .unwrap()
         .with_revision(1)
@@ -114,7 +114,7 @@ fn tile(id: &str, frame: bool, (x, y, w, h): (u16, u16, u16, u16)) -> Tile {
 }
 
 /// Tiles of `/home` above the equivalent tree.
-fn treemap() -> Document {
+pub(super) fn treemap() -> Document {
     Document::new(
         "map".into(),
         "Disk usage".into(),
@@ -138,7 +138,7 @@ fn treemap() -> Document {
     .with_revision(1)
 }
 
-fn shown(document: Document) -> (Surface, Memory) {
+pub(super) fn shown(document: Document) -> (Surface, Memory) {
     let mut surface = Surface::new(Theme::default()).unwrap();
     surface.resize(1024, 768, 1.0);
     surface.show(document).unwrap();
@@ -147,7 +147,7 @@ fn shown(document: Document) -> (Surface, Memory) {
     (surface, target)
 }
 
-fn action(input: &Input) -> Option<&ItemAction> {
+pub(super) fn action(input: &Input) -> Option<&ItemAction> {
     match input {
         Input::Intent(intent) => Some(&intent.action),
         _ => None,
