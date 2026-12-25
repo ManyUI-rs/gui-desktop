@@ -17,9 +17,9 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "8bc3d1106508dd901081ea8c0b949ff5a847d65f" }
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ccb18aa9af205852c39305a19b3fbf42455efac7" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ccb18aa9af205852c39305a19b3fbf42455efac7" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "7d31370cbc740e259bd084ad46264ca4a662ac3f" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ed39b332efd8533345bcf80c8339fe0f2ac068a8" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ed39b332efd8533345bcf80c8339fe0f2ac068a8" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 # MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor.
@@ -57,4 +57,10 @@ missing_docs = "warn"
 [[example]]
 name = "demo"
 # Its test draws the demo's document headless.
+test = true
+
+[[example]]
+name = "instruments"
+# Fixed instrument screens in French and English, for the Orca VM test
+# (nix/); its test checks every instrument is drawn whole in the window.
 test = true

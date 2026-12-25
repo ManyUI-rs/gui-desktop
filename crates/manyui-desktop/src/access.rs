@@ -20,6 +20,9 @@
 //!
 //! Only public documents reach the tree: a masked field says it is masked
 //! and how many characters it holds, never its content.
+//!
+//! Instruments (MUI-056) are mapped with what the document drawn says of
+//! them ([`Instruments`]): see [`instrument`].
 
 use std::collections::HashMap;
 
@@ -28,6 +31,10 @@ use accesskit::{
     TreeInfo, TreeUpdate,
 };
 use manyui_raster::{AccessNode, AccessTree, Role};
+
+pub mod instrument;
+
+pub use instrument::Instruments;
 
 /// The key of the window node, root of every tree.
 const WINDOW: &str = "window";
@@ -52,7 +59,8 @@ pub enum AccessAction {
 /// The words the bridge adds to what the document says, in the host's
 /// language: a tree row's state and level, which AccessKit's AT-SPI
 /// adapter (`accesskit_atspi_common` 0.21) does not pass on from its own
-/// properties, so they are also said in the row's description.
+/// properties, so they are also said in the row's description; and what
+/// an instrument shows by shape (MUI-056, [`instrument`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessLabels {
     /// An expandable row that is expanded.
@@ -63,10 +71,27 @@ pub struct AccessLabels {
     pub level: String,
     /// Between the parts of a description.
     pub separator: String,
+    /// An instrument's value drawn in one of the host's `Normal` ranges.
+    pub normal_range: String,
+    /// … in a `Warning` range.
+    pub warning_range: String,
+    /// … in an `Alarm` range.
+    pub alarm_range: String,
+    /// An LED or a stack light tier that is on.
+    pub on: String,
+    /// … that is off.
+    pub off: String,
+    /// A stack light tier that blinks.
+    pub blinking: String,
+    /// Before a KPI tile's difference from its target.
+    pub from_target: String,
+    /// Between a tier's or a bar's label and its state or value.
+    pub colon: String,
 }
 
 impl AccessLabels {
-    /// "expanded", "collapsed", "level n".
+    /// "expanded", "collapsed", "level n"; "in the normal range", "on",
+    /// "blinking", "from target", …
     #[must_use]
     pub fn english() -> Self {
         Self {
@@ -74,10 +99,19 @@ impl AccessLabels {
             collapsed: "collapsed".into(),
             level: "level".into(),
             separator: ", ".into(),
+            normal_range: "in the normal range".into(),
+            warning_range: "in the warning range".into(),
+            alarm_range: "in the alarm range".into(),
+            on: "on".into(),
+            off: "off".into(),
+            blinking: "blinking".into(),
+            from_target: "from target".into(),
+            colon: ": ".into(),
         }
     }
 
-    /// « déplié », « replié », « niveau n ».
+    /// « déplié », « replié », « niveau n » ; « dans la plage normale »,
+    /// « allumé », « clignotant », « écart à la cible », …
     #[must_use]
     pub fn french() -> Self {
         Self {
@@ -85,6 +119,14 @@ impl AccessLabels {
             collapsed: "replié".into(),
             level: "niveau".into(),
             separator: ", ".into(),
+            normal_range: "dans la plage normale".into(),
+            warning_range: "dans la plage d’avertissement".into(),
+            alarm_range: "dans la plage d’alarme".into(),
+            on: "allumé".into(),
+            off: "éteint".into(),
+            blinking: "clignotant".into(),
+            from_target: "écart à la cible".into(),
+            colon: "\u{a0}: ".into(),
         }
     }
 }
@@ -127,8 +169,21 @@ impl AccessBridge {
 
     /// The whole tree of the frame presented, or the window alone when
     /// none is (`None`, or a tree without nodes: the background is shown).
-    /// Every update is whole: the tree and its focus.
+    /// Every update is whole: the tree and its focus. Instruments are
+    /// groups saying their value text: [`Self::update_with`] says more.
     pub fn update(&mut self, tree: Option<&AccessTree>) -> TreeUpdate {
+        self.update_with(tree, None)
+    }
+
+    /// As [`Self::update`], with the instruments of the document that
+    /// frame was drawn from ([`crate::Surface::instruments`]): each is
+    /// given a role, its numbers and, in its description, what its
+    /// drawing shows by shape ([`instrument`]).
+    pub fn update_with(
+        &mut self,
+        tree: Option<&AccessTree>,
+        instruments: Option<&Instruments>,
+    ) -> TreeUpdate {
         let nodes = tree.map_or(&[][..], AccessTree::nodes);
         let root = self.id(WINDOW);
         if nodes.is_empty() {
@@ -155,7 +210,7 @@ impl AccessBridge {
         }
         let mut update = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
-            let mut out = map_node(node, &self.labels);
+            let mut out = map_node(node, instruments, &self.labels);
             if let Some(size) = set_sizes[index] {
                 out.set_size_of_set(size);
             }
@@ -252,13 +307,19 @@ pub fn role(role: Role) -> AkRole {
         Role::ColumnHeader => AkRole::ColumnHeader,
         Role::Tiles => AkRole::List,
         Role::Drawing => AkRole::Canvas,
+        // Without the document's instrument: a group. The bridge makes it
+        // a meter or an image from the instrument's kind.
+        Role::Instrument => AkRole::Group,
         // Role is non-exhaustive: text, and anything newer, is read as text.
         _ => AkRole::Label,
     }
 }
 
 /// One node, without its children.
-fn map_node(node: &AccessNode, labels: &AccessLabels) -> Node {
+fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &AccessLabels) -> Node {
+    if node.role == Role::Instrument {
+        return map_instrument(node, instruments, labels);
+    }
     let mut out = Node::new(role(node.role));
     if node.role == Role::Text {
         // A label's name is its value for AccessKit.
@@ -304,14 +365,7 @@ fn map_node(node: &AccessNode, labels: &AccessLabels) -> Node {
     if node.role == Role::Heading {
         out.set_level(0);
     }
-    if let Some(bounds) = node.bounds {
-        out.set_bounds(Rect {
-            x0: f64::from(bounds.x),
-            y0: f64::from(bounds.y),
-            x1: f64::from(bounds.x) + f64::from(bounds.width),
-            y1: f64::from(bounds.y) + f64::from(bounds.height),
-        });
-    }
+    set_bounds(&mut out, node);
     if let Some(selected) = node.selected {
         out.set_selected(selected);
     }
@@ -368,6 +422,60 @@ fn map_node(node: &AccessNode, labels: &AccessLabels) -> Node {
         }
     }
     out
+}
+
+/// An instrument (MUI-056): a meter, an image or a group by its kind
+/// ([`instrument`]), named with its name and what its drawing shows (value
+/// text, states, range), described by the host's text. No number (no
+/// Value interface) and no action.
+fn map_instrument(
+    node: &AccessNode,
+    instruments: Option<&Instruments>,
+    labels: &AccessLabels,
+) -> Node {
+    let mapped = instrument::map(
+        node.value.as_deref(),
+        node.description.as_deref(),
+        instruments.and_then(|instruments| instruments.get(&node.key)),
+        labels,
+    );
+    let mut out = Node::new(mapped.role);
+    let name: Vec<&str> = std::iter::once(node.name.as_str())
+        .chain(mapped.named.iter().map(String::as_str))
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+    if !name.is_empty() {
+        out.set_label(name.join(&labels.separator));
+    }
+    if mapped.value {
+        if let Some(value) = &node.value {
+            out.set_value(value.clone());
+        }
+    }
+    let mut said = mapped.said;
+    if let Some(text) = &node.description {
+        // The host's text, unless it only repeats what is already said.
+        let repeats = |part: &String| part.trim() == text.trim();
+        if !text.trim().is_empty() && !said.iter().chain(&mapped.named).any(repeats) {
+            said.push(text.clone());
+        }
+    }
+    if !said.is_empty() {
+        out.set_description(said.join(&labels.separator));
+    }
+    set_bounds(&mut out, node);
+    out
+}
+
+fn set_bounds(out: &mut Node, node: &AccessNode) {
+    if let Some(bounds) = node.bounds {
+        out.set_bounds(Rect {
+            x0: f64::from(bounds.x),
+            y0: f64::from(bounds.y),
+            x1: f64::from(bounds.x) + f64::from(bounds.width),
+            y1: f64::from(bounds.y) + f64::from(bounds.height),
+        });
+    }
 }
 
 #[cfg(test)]

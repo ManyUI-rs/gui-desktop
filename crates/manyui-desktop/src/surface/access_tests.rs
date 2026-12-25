@@ -206,3 +206,52 @@ fn nodes_without_an_action_and_unknown_keys_change_nothing() {
     }
     assert_eq!(surface.focused_choice(), Some("a"));
 }
+
+fn lamp(id: &str) -> Widget {
+    Widget::Instrument {
+        id: id.into(),
+        kind: manyui_core::InstrumentKind::Led,
+        name: "Pump".into(),
+        text: "Running".into(),
+        display: None,
+        ranges: Vec::new(),
+        traits: vec![("value".into(), manyui_core::TraitValue::Bool(true))],
+    }
+}
+
+#[test]
+fn instruments_are_published_with_the_presented_frames_tree_only() {
+    let mut surface = surface(document("s", vec![lamp("a"), choice("x")]));
+    let mut target = Memory::new(2);
+    surface.draw(&Labels::english()).unwrap();
+    // Drawn, not presented: nothing yet.
+    assert!(surface.instruments().is_none());
+    surface.present(&mut target).unwrap();
+    let instruments = surface.instruments().unwrap();
+    assert_eq!(instruments.len(), 1);
+    assert_eq!(instruments.is_fallback("widget:a"), Some(false));
+    assert_eq!(instruments.is_fallback("choice:x"), None);
+    // Another screen drawn and not presented: the old instruments stay,
+    // as the old tree does.
+    surface
+        .show(document("t", vec![lamp("b"), choice("x")]))
+        .unwrap();
+    surface.draw(&Labels::english()).unwrap();
+    assert_eq!(
+        surface.instruments().unwrap().is_fallback("widget:a"),
+        Some(false)
+    );
+    assert_eq!(surface.instruments().unwrap().is_fallback("widget:b"), None);
+    surface.present(&mut target).unwrap();
+    assert_eq!(
+        surface.instruments().unwrap().is_fallback("widget:b"),
+        Some(false)
+    );
+    assert_eq!(surface.instruments().unwrap().is_fallback("widget:a"), None);
+    // The background: dropped with the tree.
+    surface.resize(60, 40, 1.0);
+    assert!(surface.draw(&Labels::english()).is_err());
+    assert_eq!(surface.present(&mut target), Ok(Presented::Background));
+    assert!(surface.instruments().is_none());
+    assert!(surface.accessibility().is_none());
+}

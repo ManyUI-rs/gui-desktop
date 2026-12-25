@@ -12,13 +12,14 @@ Design: `specification-gui-desktop/architecture/desktop-backend.md`.
 Stages 3 and 5: the window, presentation, keyboard and pointer, trees,
 tables and tiles, and assistive technology through AccessKit.
 
-- **Assistive technology: tested headless only so far.** The tree and the
-  actions are covered by headless tests; a session with a real screen
-  reader (Orca over AT-SPI) is still to be run before relying on it.
+- **Assistive technology: instruments heard with Orca.** The tree and the
+  actions are covered by headless tests; instruments are also read by
+  Orca 50.3 in a NixOS VM (`nix/`, below). The other widgets have not
+  been through Orca yet.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`8bc3d11`) refuses a frame
+- **Whole frames or nothing.** `manyui-raster` (`7d31370`) refuses a frame
   holding right-to-left text or a control character anywhere (a row, a
   header, a tile label), and by default one holding a character its
   embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
@@ -43,14 +44,39 @@ window alone, named by its title, while the background is shown.
   column counts), header rows, column headers (sort direction), rows and
   cells, tiles (a list holding the selected tile, named with its label and
   detail), drawing areas (canvas, named with their name and described by
-  the host's text equivalent, MUI-055).
-- AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21) passes on
+  the host's text equivalent, MUI-055), instruments (MUI-056, below).
+- AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21.2) passes on
   neither a tree row's expanded state nor its level, nor Expand and
   Collapse actions (only click, focus and scroll). The bridge keeps the
   AccessKit properties and also says the state ("expanded", "collapsed",
   for expandable rows) and "level n" in the row's description, in the
   host's language (`AccessLabels`, `Application::access_labels`); the
   name stays the row's cells.
+- Instruments (MUI-056, display only), no action, no focus:
+  - gauges, meters, dials, tanks, thermometers, fills, analog indicators,
+    seven-segment displays and KPI tiles are AccessKit `Meter`s (AT-SPI
+    level bar); LEDs, stack lights and bar graphs are `Image`s; an
+    instrument the renderer drew as its text equivalent in a box
+    (`Targets::instrument_fallbacks`) is a `Group` (AT-SPI panel);
+  - the name says what the drawing shows, in this order and in the
+    host's language (`AccessLabels`): the instrument's name, its value
+    text (`display`, or the value as drawn with its unit, from
+    `manyui_raster::instrument_value_text`), what it shows by shape (an
+    LED on or off; each stack light tier by its label: on, off, blinking;
+    each bar's name and value; a KPI tile's difference from its target),
+    then the role of the host's range the value is drawn in ("in the
+    alarm range"); a box drawn as text is named with its name and text.
+    Never a colour. The description is the host's text, unless it only
+    repeats the value. The bridge works out no alarm: it says where the
+    scale draws the value; the host's text says what the host derived;
+  - no number and no bounds (no AT-SPI Value interface): Orca 50.3 speaks
+    a Value number as Python writes it ("4.2" on a French screen) and its
+    flat review then says "blank" instead of the name. What Orca says for
+    each kind, in French and English, is in `docs/accessibility.md`,
+    observed by the VM test `nix build -f nix tests.orca`. The surface
+    keeps the instruments of the document drawn with the frame and
+    publishes them with its tree (`Surface::instruments`,
+    `AccessBridge::update_with`).
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
@@ -136,4 +162,12 @@ embeds Noto Sans under the SIL Open Font License 1.1: ship
 ```sh
 cargo test                      # headless; needs cargo-deny
 cargo run --example demo        # needs a Wayland or X11 display
+cargo run --example instruments -- fr   # instrument pages, fr or en
+nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
+
+`nix/` pins nixpkgs (nixos-26.05) and crane as DiskMap's NixOS
+repository does (`pins.json`), packages the instruments example
+(`instruments.nix`) and holds the VM test (`tests/orca-instruments.nix`,
+with the pyatspi probe `tests/atspi-probe.py`). It writes `report.json`,
+the AT-SPI trees and Orca's debug logs to its output.
