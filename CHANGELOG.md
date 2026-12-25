@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `main` `7d31370`, and `manyui-core` /
+  `manyui-gate` at `manyui-rs` `main` `ed39b33`, the revision that raster
+  uses (one `manyui-core` per build). Instruments (`Widget::Instrument`,
+  MUI-056) are drawn natively, or as their text equivalent in a box
+  (`Targets::instrument_fallbacks`), and come with `Role::Instrument`
+  in the accessibility tree. Text entries (MUI-048) are drawn by the
+  renderer, but this window does not edit them yet: it sends no
+  `RasterKey::Edit`, so no edit is ever in flight and no key is held
+  (`RasterKey::ReleaseHeld` is never needed); `RasterOutcome::Entry`
+  would be a redraw, a press in an entry's box (`Target::Entry`) only
+  focuses it, and a `Role::TextInput` node is given as a label.
 - `manyui-raster` pinned at `main` `8bc3d11`, and `manyui-core` /
   `manyui-gate` at `manyui-rs` `main` `ccb18aa`, the revision that raster
   uses (one `manyui-core` per build). Drawing areas (`Widget::Drawing`,
