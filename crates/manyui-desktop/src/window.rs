@@ -356,9 +356,10 @@ impl<A: Application> Handler<A> {
         bridge.set_labels(self.app.access_labels());
         let tree = self.surface.accessibility();
         let instruments = self.surface.instruments();
+        let locale = self.surface.locale();
         shown
             .adapter
-            .update_if_active(|| bridge.update_with(tree, instruments));
+            .update_if_active(|| bridge.update_with_locale(tree, instruments, locale));
     }
 
     /// Give the application the pen events received, located over the

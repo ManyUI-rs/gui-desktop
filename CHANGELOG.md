@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A text entry (`Role::TextInput`, MUI-048) is now an AccessKit
+  `TextInput`, read only, with one text run holding its value, instead of
+  a label; its caret is a collapsed text selection (MUI-057, UT-34).
+  AT-SPI gives it the Text and EditableText interfaces (role "entry",
+  state read-only); editing calls fail, as the window edits no entry yet.
 - **Breaking:** `Surface`'s default for a character none of the
   embedded fonts can draw is now `MissingGlyphs::Replace`, as in
   `manyui-raster` (MUI-057, UT-14): one U+FFFD per grapheme cluster
@@ -66,6 +71,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The screen's language and direction for assistive technology
+  (MUI-057, UT-34): `access::Locale` (the document's `lang` and base
+  direction), `Surface::locale`, published with the frame's tree, and
+  `AccessBridge::update_with_locale`, which the window uses: the
+  language on every node, the base direction on the window, each text
+  entry's run in the direction of its first strong character, else the
+  base direction (UT-05). Over AT-SPI (`accesskit_atspi_common` 0.21.2)
+  only text entries say the language, as the text attribute `language`;
+  no direction is exported (`docs/accessibility.md`).
+- `unicode-segmentation` (MIT OR Apache-2.0, already in the graph through
+  `manyui-raster`) for the characters of a text run, and
+  `accesskit_consumer` (MIT OR Apache-2.0, already in the graph through
+  `accesskit_winit`) as a dev-dependency.
 - `examples/instruments.rs`: the instruments of `manyui-raster`'s plant
   golden screens and four more (a KPI tile below its target, a box drawn
   as text), on six pages that fit 1024 × 768, in French or English.

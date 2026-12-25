@@ -41,6 +41,15 @@ wayland-protocols = { version = "0.32.13", default-features = false, features = 
 # MIT OR Apache-2.0 OR Zlib: winit's display and window handles, to find
 # its wl_display and wl_surface.
 raw-window-handle = "0.6.2"
+# MIT OR Apache-2.0: grapheme clusters, the characters of a text entry's
+# text run for assistive technology (MUI-057), as manyui-raster uses them.
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+# MIT OR Apache-2.0: AccessKit's consumer, which its AT-SPI adapter reads,
+# checks what the bridge's text runs give (already in the graph through
+# accesskit_winit).
+accesskit_consumer = "0.39"
 
 [features]
 default = ["clipboard"]

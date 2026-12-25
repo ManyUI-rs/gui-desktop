@@ -1097,6 +1097,7 @@ name = "manyui-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "accesskit_winit",
  "arboard",
  "manyui-core",
@@ -1104,6 +1105,7 @@ dependencies = [
  "manyui-raster",
  "raw-window-handle",
  "softbuffer",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

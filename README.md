@@ -81,6 +81,24 @@ window alone, named by its title, while the background is shown.
     keeps the instruments of the document drawn with the frame and
     publishes them with its tree (`Surface::instruments`,
     `AccessBridge::update_with`).
+- Text in both directions (MUI-057, UT-34): the screen's language
+  (`Document::with_lang`) is set on every node (`Node::language`) and its
+  base direction on the window (`Node::text_direction`). A text entry
+  (MUI-048) is an AccessKit `TextInput`, read only (this window does not
+  edit entries yet), holding one text run: its value, its characters
+  (grapheme clusters), and its direction by the first strong character
+  of the field, else the screen's base direction (UT-05); its caret is a
+  collapsed text selection. The surface keeps the document's language
+  and direction with the frame (`Surface::locale`,
+  `AccessBridge::update_with_locale`). What reaches AT-SPI on Linux with
+  `accesskit_atspi_common` 0.21.2: the language only as the text
+  attribute `language`, and only on nodes with the Text interface, which
+  are those with text runs: text entries. Labels, buttons and the other
+  nodes say no language over AT-SPI, the Accessible interface's locale
+  is always empty, and no direction is exported. Speech follows the
+  logical order, which is right for right-to-left text and is also why
+  an override cannot disguise a name in speech. Masked fields have no
+  text run.
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
