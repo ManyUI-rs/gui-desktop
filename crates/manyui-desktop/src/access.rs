@@ -425,9 +425,9 @@ fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &Acces
 }
 
 /// An instrument (MUI-056): a meter, an image or a group by its kind
-/// ([`instrument`]), named, its numbers given and its value text, states
-/// and the host's text said in the description, since the AT-SPI adapter
-/// drops a value text. No action.
+/// ([`instrument`]), named with its name and what its drawing shows (value
+/// text, states, range), described by the host's text. No number (no
+/// Value interface) and no action.
 fn map_instrument(
     node: &AccessNode,
     instruments: Option<&Instruments>,
@@ -440,25 +440,23 @@ fn map_instrument(
         labels,
     );
     let mut out = Node::new(mapped.role);
-    if !node.name.is_empty() {
-        out.set_label(node.name.clone());
+    let name: Vec<&str> = std::iter::once(node.name.as_str())
+        .chain(mapped.named.iter().map(String::as_str))
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+    if !name.is_empty() {
+        out.set_label(name.join(&labels.separator));
     }
     if mapped.value {
         if let Some(value) = &node.value {
             out.set_value(value.clone());
         }
     }
-    if let Some((value, scale)) = mapped.numeric {
-        out.set_numeric_value(value);
-        if let Some((min, max)) = scale {
-            out.set_min_numeric_value(min);
-            out.set_max_numeric_value(max);
-        }
-    }
     let mut said = mapped.said;
     if let Some(text) = &node.description {
         // The host's text, unless it only repeats what is already said.
-        if !said.iter().any(|part| part.trim() == text.trim()) {
+        let repeats = |part: &String| part.trim() == text.trim();
+        if !text.trim().is_empty() && !said.iter().chain(&mapped.named).any(repeats) {
             said.push(text.clone());
         }
     }

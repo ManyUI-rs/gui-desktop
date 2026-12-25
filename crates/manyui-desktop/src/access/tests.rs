@@ -550,30 +550,39 @@ fn mapped(surface: &Surface, labels: AccessLabels, key: &str) -> Node {
     node(&update, &bridge, key).1.clone()
 }
 
+/// An instrument gives no number: Orca speaks a Value interface's number
+/// as Python writes it ("4.2" on a French screen) before the name's value
+/// text, and its flat review says the role and that number instead of the
+/// name (Orca 50.3, nix/tests/orca-instruments.nix).
+fn assert_no_number(node: &Node) {
+    assert_eq!(node.numeric_value(), None);
+    assert_eq!(node.min_numeric_value(), None);
+    assert_eq!(node.max_numeric_value(), None);
+}
+
 #[test]
-fn a_gauge_is_a_meter_with_its_value_range_and_text() {
+fn a_gauge_is_a_meter_named_with_its_value_and_range() {
     let surface = presented(plant(pressure()));
     let gauge = mapped(&surface, AccessLabels::french(), "widget:p");
     assert_eq!(gauge.role(), AkRole::Meter);
-    assert_eq!(gauge.label(), Some("Pression d’entrée"));
-    assert_eq!(gauge.value(), Some("4,2 bar"));
-    assert_eq!(gauge.numeric_value(), Some(4.2));
-    assert_eq!(gauge.min_numeric_value(), Some(0.0));
-    assert_eq!(gauge.max_numeric_value(), Some(10.0));
-    // The adapter drops the value text: the description says it, unless
-    // the host's text holds it already, and the range the value is drawn
-    // in, by its role.
+    // What the drawing shows is in the name, which every Orca mode says
+    // (flat review says nothing else): the name, the value text as drawn,
+    // in the screen's language, and the range it is drawn in, by its role.
     assert_eq!(
-        gauge.description(),
-        Some("dans la plage normale, 4,2 bar, normale")
+        gauge.label(),
+        Some("Pression d’entrée, 4,2 bar, dans la plage normale")
     );
+    assert_eq!(gauge.value(), Some("4,2 bar"));
+    assert_no_number(&gauge);
+    // The description is the host's text.
+    assert_eq!(gauge.description(), Some("4,2 bar, normale"));
     assert!(!gauge.supports_action(Action::Focus));
     assert!(!gauge.supports_action(Action::Click));
     assert!(gauge.bounds().is_some());
     let gauge = mapped(&surface, AccessLabels::english(), "widget:p");
     assert_eq!(
-        gauge.description(),
-        Some("in the normal range, 4,2 bar, normale")
+        gauge.label(),
+        Some("Pression d’entrée, 4,2 bar, in the normal range")
     );
 }
 
@@ -605,13 +614,9 @@ fn a_value_written_by_the_renderer_is_said_before_the_text() {
     let oil = mapped(&surface, AccessLabels::english(), "widget:t");
     assert_eq!(oil.role(), AkRole::Meter);
     assert_eq!(oil.value(), Some("75 \u{B0}C"));
-    // The thermometer's own scale when the host gives none.
-    assert_eq!(oil.min_numeric_value(), Some(-20.0));
-    assert_eq!(oil.max_numeric_value(), Some(120.0));
-    assert_eq!(
-        oil.description(),
-        Some("75 \u{B0}C, in the warning range, Warm")
-    );
+    assert_eq!(oil.label(), Some("Oil, 75 \u{B0}C, in the warning range"));
+    assert_no_number(&oil);
+    assert_eq!(oil.description(), Some("Warm"));
 }
 
 #[test]
@@ -629,14 +634,15 @@ fn a_value_that_is_not_a_number_gives_no_numbers_only_the_display() {
     )));
     let level = mapped(&surface, AccessLabels::english(), "widget:f");
     assert_eq!(level.role(), AkRole::Meter);
-    assert_eq!(level.numeric_value(), None);
+    assert_no_number(&level);
     assert_eq!(level.value(), Some("Sensor fault"));
     // No range is said for a value that is not drawn on the scale.
+    assert_eq!(level.label(), Some("Level, Sensor fault"));
     assert_eq!(level.description(), Some("Sensor fault, level unknown"));
 }
 
 #[test]
-fn a_kpi_tile_says_its_difference_from_the_target_and_has_no_scale() {
+fn a_kpi_tile_is_named_with_its_difference_from_the_target() {
     let surface = presented(plant(instrument(
         "k",
         InstrumentKind::Kpitile,
@@ -650,17 +656,17 @@ fn a_kpi_tile_says_its_difference_from_the_target_and_has_no_scale() {
     )));
     let energy = mapped(&surface, AccessLabels::english(), "widget:k");
     assert_eq!(energy.role(), AkRole::Meter);
-    assert_eq!(energy.numeric_value(), Some(120.0));
-    assert_eq!(energy.min_numeric_value(), None);
-    assert_eq!(energy.max_numeric_value(), None);
+    // No bounds were ever said: no number at all now.
+    assert_no_number(&energy);
     assert_eq!(
-        energy.description(),
-        Some("120 kWh, from target: +20 kWh, Above target")
+        energy.label(),
+        Some("Energy, 120 kWh, from target: +20 kWh")
     );
+    assert_eq!(energy.description(), Some("Above target"));
 }
 
 #[test]
-fn an_led_is_an_image_saying_on_or_off_never_a_colour() {
+fn an_led_is_an_image_named_with_on_or_off_never_a_colour() {
     for (on, en, fr) in [(true, "on", "allumé"), (false, "off", "éteint")] {
         let surface = presented(plant(instrument(
             "l",
@@ -671,17 +677,12 @@ fn an_led_is_an_image_saying_on_or_off_never_a_colour() {
         )));
         let lamp = mapped(&surface, AccessLabels::english(), "widget:l");
         assert_eq!(lamp.role(), AkRole::Image);
-        assert_eq!(lamp.label(), Some("Pump"));
-        assert_eq!(lamp.numeric_value(), None);
-        assert_eq!(
-            lamp.description(),
-            Some(format!("{en}, Pump state from the PLC").as_str())
-        );
+        // Orca's flat review says an image's name only.
+        assert_eq!(lamp.label(), Some(format!("Pump, {en}").as_str()));
+        assert_no_number(&lamp);
+        assert_eq!(lamp.description(), Some("Pump state from the PLC"));
         let lamp = mapped(&surface, AccessLabels::french(), "widget:l");
-        assert_eq!(
-            lamp.description(),
-            Some(format!("{fr}, Pump state from the PLC").as_str())
-        );
+        assert_eq!(lamp.label(), Some(format!("Pump, {fr}").as_str()));
     }
 }
 
@@ -709,22 +710,17 @@ fn a_stack_light_says_each_tier_by_its_label_and_state() {
     );
     let light = mapped(&surface, AccessLabels::english(), "widget:s");
     assert_eq!(light.role(), AkRole::Image);
-    let description = light.description().unwrap();
-    assert_eq!(
-        description,
-        "Fault: off, Warning: blinking, Running: on, Running, warning pending"
-    );
+    let name = light.label().unwrap();
+    assert_eq!(name, "Line 2, Fault: off, Warning: blinking, Running: on");
+    assert_eq!(light.description(), Some("Running, warning pending"));
     // Never the lamps' colours.
     for colour in ["red", "amber", "green", "blue"] {
-        assert!(!description.contains(colour), "{colour}");
+        assert!(!name.contains(colour), "{colour}");
     }
     let light = mapped(&surface, AccessLabels::french(), "widget:s");
     assert_eq!(
-        light.description(),
-        Some(
-            "Fault\u{a0}: éteint, Warning\u{a0}: clignotant, Running\u{a0}: allumé, \
-             Running, warning pending"
-        )
+        light.label(),
+        Some("Line 2, Fault\u{a0}: éteint, Warning\u{a0}: clignotant, Running\u{a0}: allumé")
     );
 }
 
@@ -749,11 +745,12 @@ fn a_bar_graph_says_each_bar_as_drawn() {
     )));
     let flows = mapped(&surface, AccessLabels::english(), "widget:b");
     assert_eq!(flows.role(), AkRole::Image);
-    assert_eq!(flows.numeric_value(), None);
+    assert_no_number(&flows);
     assert_eq!(
-        flows.description(),
-        Some("Pump A: 3 m3/h, Pump B: 4.5 m3/h, Both pumps delivering")
+        flows.label(),
+        Some("Flows, Pump A: 3 m3/h, Pump B: 4.5 m3/h")
     );
+    assert_eq!(flows.description(), Some("Both pumps delivering"));
 }
 
 #[test]
@@ -781,9 +778,12 @@ fn an_instrument_drawn_as_its_text_says_only_that_text() {
     );
     let light = mapped(&surface, AccessLabels::english(), "widget:s");
     assert_eq!(light.role(), AkRole::Group);
-    assert_eq!(light.label(), Some("Line 2"));
+    // Named with the box's text, and no description: Orca says a panel's
+    // description twice (as its text and as its description) and its flat
+    // review says the name only.
+    assert_eq!(light.label(), Some("Line 2, Fault lamp lit"));
     assert_eq!(light.value(), None);
-    assert_eq!(light.description(), Some("Fault lamp lit"));
+    assert_eq!(light.description(), None);
 }
 
 #[test]

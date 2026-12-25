@@ -10,10 +10,18 @@
 //! but neither the value text nor anything the drawing shows by shape: a
 //! lamp on or off, the range the needle stands in, a bar's length. The
 //! bridge reads those from the instrument of the document drawn
-//! ([`Instruments`], kept with the frame), gives AccessKit a role and the
-//! numbers it carries, and says the rest in the description, in the
-//! host's language ([`AccessLabels`]). Never a colour: a range by its
-//! role, a lamp by its state, a tier by its label.
+//! ([`Instruments`], kept with the frame) and gives AccessKit a role and,
+//! in the name, what the drawing shows, in the host's language
+//! ([`AccessLabels`]); the description is the host's text. Never a
+//! colour: a range by its role, a lamp by its state, a tier by its label.
+//!
+//! What Orca 50.3 says decided this (nix/tests/orca-instruments.nix):
+//! instruments take no focus, so they are read with flat review, which
+//! says an object's name only (or, with a Value interface, its role and
+//! number instead), and with the object navigator, which says the name,
+//! the role, the Value number as Python writes it ("4.2" on a French
+//! screen) and the description. So no number is given (no Value
+//! interface, no bounds) and everything drawn is in the name, as drawn.
 //!
 //! The bridge works out no alarm: it says in which of the host's ranges
 //! the value is drawn, as the scale shows it, and the host's text says
@@ -107,13 +115,12 @@ impl Instruments {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Mapped {
     pub role: AkRole,
-    /// The numeric value and, when the instrument draws a scale, its
-    /// bounds.
-    pub numeric: Option<(f64, Option<(f64, f64)>)>,
+    /// Said in the name, in order, after the instrument's name: what the
+    /// drawing shows.
+    pub named: Vec<String>,
     /// Said in the description, in order, before the host's text.
     pub said: Vec<String>,
-    /// The raster's value text is said (in `said`) and kept as the node's
-    /// value.
+    /// The raster's value text is kept as the node's value.
     pub value: bool,
 }
 
@@ -126,24 +133,25 @@ pub(crate) fn map(
     instrument: Option<&Instrument>,
     labels: &AccessLabels,
 ) -> Mapped {
-    // The value text, unless the host's text already holds it.
-    let value_said = value.filter(|value| !text.is_some_and(|text| text.contains(value.trim())));
-    let mut said: Vec<String> = value_said.map(str::to_owned).into_iter().collect();
     let Some(instrument) = instrument else {
-        // Without the document: a group, its value text said.
+        // Without the document: a group, its value text said, unless the
+        // host's text holds it already.
+        let value_said =
+            value.filter(|value| !text.is_some_and(|text| text.contains(value.trim())));
         return Mapped {
             role: AkRole::Group,
-            numeric: None,
-            said,
+            named: Vec::new(),
+            said: value_said.map(str::to_owned).into_iter().collect(),
             value: value.is_some(),
         };
     };
     if instrument.fallback {
-        // Drawn as its name and text equivalent only: nothing more is
-        // said than what is shown.
+        // Drawn as its name and text equivalent only: named with both, as
+        // the box shows them. No description: Orca says a panel's
+        // description twice, and its flat review says the name only.
         return Mapped {
             role: AkRole::Group,
-            numeric: None,
+            named: text.map(str::to_owned).into_iter().collect(),
             said: Vec::new(),
             value: false,
         };
@@ -156,56 +164,28 @@ pub(crate) fn map(
         }
         _ => AkRole::Meter,
     };
-    let reading = reading(trait_value(traits, "value")).filter(|value| value.is_finite());
-    let numeric = if role == AkRole::Meter {
-        reading.map(|value| (value, scale(kind, traits)))
-    } else {
-        None
-    };
+    let mut named: Vec<String> = value.map(str::to_owned).into_iter().collect();
     match kind {
         InstrumentKind::Led => {
             let on = matches!(trait_value(traits, "value"), Some(TraitValue::Bool(true)));
-            said.push((if on { &labels.on } else { &labels.off }).clone());
+            named.push((if on { &labels.on } else { &labels.off }).clone());
         }
-        InstrumentKind::Stacklight => said.extend(tiers(traits, labels)),
-        InstrumentKind::Bargraph => said.extend(bars(traits, labels)),
-        InstrumentKind::Kpitile => said.extend(from_target(traits, labels)),
+        InstrumentKind::Stacklight => named.extend(tiers(traits, labels)),
+        InstrumentKind::Bargraph => named.extend(bars(traits, labels)),
+        InstrumentKind::Kpitile => named.extend(from_target(traits, labels)),
         _ => {}
     }
     if role == AkRole::Meter {
+        let reading = reading(trait_value(traits, "value")).filter(|value| value.is_finite());
         if let Some(value) = reading {
-            said.extend(ranges_holding(value, &instrument.ranges, labels));
+            named.extend(ranges_holding(value, &instrument.ranges, labels));
         }
     }
     Mapped {
         role,
-        numeric,
-        said,
+        named,
+        said: Vec::new(),
         value: value.is_some(),
-    }
-}
-
-/// The scale's bounds of a kind that draws one: `min` and `max`, or the
-/// contract's defaults, as the renderer draws them. A readout (large
-/// digits, a KPI tile) draws none: its bounds only when the host gave
-/// both.
-fn scale(kind: InstrumentKind, traits: &[(String, TraitValue)]) -> Option<(f64, f64)> {
-    let given = || Some((number(traits, "min")?, number(traits, "max")?));
-    match kind {
-        InstrumentKind::Gauge
-        | InstrumentKind::Meter
-        | InstrumentKind::Dial
-        | InstrumentKind::Tank
-        | InstrumentKind::Fillslide
-        | InstrumentKind::Analogindicator => Some((
-            number(traits, "min").unwrap_or(0.0),
-            number(traits, "max").unwrap_or(100.0),
-        )),
-        InstrumentKind::Thermometer => Some((
-            number(traits, "min").unwrap_or(-20.0),
-            number(traits, "max").unwrap_or(120.0),
-        )),
-        _ => given(),
     }
 }
 
@@ -278,13 +258,6 @@ fn trait_value<'t>(traits: &'t [(String, TraitValue)], name: &str) -> Option<&'t
         .iter()
         .find(|(trait_name, _)| trait_name == name)
         .map(|(_, value)| value)
-}
-
-fn number(traits: &[(String, TraitValue)], name: &str) -> Option<f64> {
-    match trait_value(traits, name) {
-        Some(TraitValue::Number(value)) => Some(*value),
-        _ => None,
-    }
 }
 
 fn items<'t>(traits: &'t [(String, TraitValue)], name: &str) -> &'t [TraitValue] {
