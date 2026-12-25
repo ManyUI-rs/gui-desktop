@@ -11,6 +11,12 @@
 # "SPEECH OUTPUT" line, the text Orca sends) and speech-dispatcher's
 # generic output module writing the text and language it would synthesise
 # to a file, after speech-dispatcher's own symbol processing.
+#
+# MUI-057 (UT-34): the names example (examples/names.rs) then runs in the
+# Wayland compositor, Arabic then Hebrew, and the probe checks what AT-SPI
+# is given of right-to-left text: each text entry's text and the screen's
+# language as its "language" text attribute; labels have no Text
+# interface, so no language.
 {
   pkgs,
   instruments,
@@ -21,6 +27,7 @@ let
   uid = 1000;
   runtime = "/run/user/${toString uid}";
   program = lib.getExe instruments;
+  names = "${instruments}/bin/manyui-names";
 
   # pyatspi (LGPL-2.0, a test tool only) with the AT-SPI and GLib typelibs.
   python = pkgs.python3.withPackages (ps: [
@@ -49,7 +56,8 @@ let
   '';
 
   # The kiosk's program on Wayland: the French screens, then the English
-  # ones, each quitting on Escape.
+  # ones, then the names screens in Arabic and Hebrew, each quitting on
+  # Escape.
   session = pkgs.writeShellScript "instruments-session" ''
     set -u
     export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
@@ -58,6 +66,11 @@ let
       echo "$language" > "$XDG_RUNTIME_DIR/instruments-run"
       ${program} "$language"
       echo "$language exited $?" >> "$XDG_RUNTIME_DIR/instruments-exits"
+    done
+    for language in ar he; do
+      echo "names-$language" > "$XDG_RUNTIME_DIR/instruments-run"
+      ${names} "$language"
+      echo "names $language exited $?" >> "$XDG_RUNTIME_DIR/instruments-exits"
     done
     echo done > "$XDG_RUNTIME_DIR/instruments-run"
     exec sleep infinity
@@ -169,7 +182,7 @@ in
         ["pump", "spare", "cells"], ["counter", "yield"],
         ["valve", "availability", "line2"],
     ]
-    report = {"atspi": {}, "speech": {}}
+    report = {"atspi": {}, "speech": {}, "names": {}}
 
 
     def user(command, extra=""):
@@ -399,6 +412,49 @@ in
                 wayland.screenshot(f"wayland-{language}-{page}")
                 wayland.send_key("ret")
             wait_probe(wayland, "has", "*", rf"\(1/{PAGES}\)")
+            wayland.send_key("esc")
+
+    # Each entry of the names example, by its AT-SPI name (its label), and
+    # its text (examples/names.rs).
+    FILE_NAMES = {
+        "ar": {
+            "اسم الملف": "تقرير-٢٠٢٤.pdf",
+            "العنوان": "بِسْمِ",
+            "اسم مختلط": "pdf.2024-تقرير",
+            "الرقم": "2024-12-25",
+        },
+        "he": {
+            "שם הקובץ": "דוח-שנתי.pdf",
+            "כותרת": "שָׁלוֹם",
+            "שם מעורב": "pdf.2024-חוד",
+            "מספר": "2024-12-25",
+        },
+    }
+
+    with subtest("Wayland: file names in Arabic and Hebrew, their language over AT-SPI"):
+        for language in ("ar", "he"):
+            wayland.wait_until_succeeds(
+                f"grep -qx names-{language} {RUNTIME}/instruments-run", timeout=90
+            )
+            first = next(iter(FILE_NAMES[language]))
+            wait_probe(wayland, "has", "entry", re.escape(first))
+            tree = json.loads(wayland.succeed(probe("dump")))
+            entries = [n for n in tree if n["role"] == "entry"]
+            labels = [n for n in tree if n["role"] == "label"]
+            for node in entries + labels:
+                print(f"ATSPI names {language}: {json.dumps(node, ensure_ascii=False)}")
+            report["names"][language] = {"entries": entries, "labels": labels}
+            texts = {n["name"]: n.get("text", {}).get("text") for n in entries}
+            assert texts == FILE_NAMES[language], texts
+            for node in entries:
+                assert "Text" in node["interfaces"], node
+                attributes = node["text"]["defaultAttributes"]
+                assert isinstance(attributes, dict), node
+                assert attributes.get("language") == language, node
+            assert labels, tree
+            for node in labels:
+                assert "Text" not in node["interfaces"], node
+            wayland.screenshot(f"wayland-names-{language}")
             wayland.send_key("esc")
         wayland.wait_until_succeeds(f"grep -qx done {RUNTIME}/instruments-run", timeout=60)
         print(wayland.succeed(f"cat {RUNTIME}/instruments-exits"))

@@ -98,7 +98,7 @@ window alone, named by its title, while the background is shown.
   is always empty, and no direction is exported. Speech follows the
   logical order, which is right for right-to-left text and is also why
   an override cannot disguise a name in speech. Masked fields have no
-  text run.
+  text run. See `docs/accessibility.md`.
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
@@ -186,6 +186,7 @@ Open Font License 1.1: ship `manyui_raster::NOTO_SANS_NOTICE`,
 cargo test                      # headless; needs cargo-deny
 cargo run --example demo        # needs a Wayland or X11 display
 cargo run --example instruments -- fr   # instrument pages, fr or en
+cargo run --example names -- he         # file names, ar or he
 nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
 

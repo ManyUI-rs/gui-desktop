@@ -80,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base direction (UT-05). Over AT-SPI (`accesskit_atspi_common` 0.21.2)
   only text entries say the language, as the text attribute `language`;
   no direction is exported (`docs/accessibility.md`).
+- `examples/names.rs`: a right-to-left screen of file names in Arabic or
+  Hebrew, with its language, for the VM test's AT-SPI probe.
+- `nix/`: the VM test also runs the names example under Wayland, Arabic
+  then Hebrew, and checks over AT-SPI that each entry has the Text
+  interface, its value as text and the screen's language as its
+  `language` text attribute, and that labels have no Text interface.
 - `unicode-segmentation` (MIT OR Apache-2.0, already in the graph through
   `manyui-raster`) for the characters of a text run, and
   `accesskit_consumer` (MIT OR Apache-2.0, already in the graph through

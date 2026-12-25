@@ -10,8 +10,10 @@ Usage, in the user's session bus:
 
 ROLE is an AT-SPI role name ("level bar", "image", "panel", ...) or "*";
 REGEX is searched in the node's name. Each node gives its role, name,
-description, states, attributes, interfaces, extents (screen and window)
-and, with the Value interface, its current, minimum and maximum values.
+description, states, attributes, interfaces, its Accessible locale,
+extents (screen and window), with the Value interface its current,
+minimum and maximum values, and with the Text interface its text and its
+text attributes (MUI-057: the language is one of them).
 """
 
 import json
@@ -46,6 +48,32 @@ def number(value):
     return value
 
 
+def pairs(attributes):
+    """AT-SPI attributes, as a dict or as "name:value" strings."""
+    if isinstance(attributes, dict):
+        return dict(attributes)
+    return dict(a.split(":", 1) for a in (attributes or []) if ":" in a)
+
+
+def text_of(node):
+    """The text and text attributes of a node with the Text interface."""
+    try:
+        text = node.queryText()
+    except NotImplementedError:
+        return None
+    out = {"text": text.getText(0, -1)}
+    try:
+        out["defaultAttributes"] = pairs(text.getDefaultAttributeSet())
+    except Exception as error:  # what the adapter refuses is reported
+        out["defaultAttributes"] = f"error: {error}"
+    try:
+        attributes, start, end = text.getAttributeRun(0, True)
+        out["attributesAt0"] = {"attributes": pairs(attributes), "start": start, "end": end}
+    except Exception as error:
+        out["attributesAt0"] = f"error: {error}"
+    return out
+
+
 def describe(node):
     attributes = dict(
         pair.split(":", 1) for pair in (node.getAttributes() or []) if ":" in pair
@@ -59,6 +87,10 @@ def describe(node):
         "interfaces": sorted(node.get_interfaces()),
         "children": node.childCount,
     }
+    try:
+        entry["locale"] = node.get_object_locale()
+    except Exception as error:
+        entry["locale"] = f"error: {error}"
     try:
         component = node.queryComponent()
         for key, coords in (("screen", pyatspi.DESKTOP_COORDS), ("window", pyatspi.WINDOW_COORDS)):
@@ -75,6 +107,9 @@ def describe(node):
         }
     except NotImplementedError:
         entry["value"] = None
+    text = text_of(node)
+    if text is not None:
+        entry["text"] = text
     return entry
 
 
