@@ -416,7 +416,9 @@ fn main() -> ExitCode {
             .pick("Instruments ManyUI", "ManyUI instruments")
             .into(),
         product: Some("ManyUI".into()),
-        ..WindowOptions::default()
+        // Names and texts here are the example's own: a character none of
+        // the fonts draws is replaced, never refused.
+        ..WindowOptions::new(manyui_desktop::MissingGlyphs::Replace)
     };
     let plant = Plant {
         language,
@@ -466,7 +468,8 @@ mod tests {
             let mut outside = Vec::new();
             for page in 0..count {
                 plant.page = page;
-                let mut surface = Surface::new(Theme::default()).unwrap();
+                let mut surface =
+                    Surface::new(Theme::default(), manyui_desktop::MissingGlyphs::Replace).unwrap();
                 surface.resize(1024, 768, 1.0);
                 assert_eq!(plant.show(&mut surface), Control::Continue);
                 surface.draw(&plant.labels()).unwrap();

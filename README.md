@@ -19,13 +19,20 @@ tables and tiles, and assistive technology through AccessKit.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`7d31370`) refuses a frame
-  holding right-to-left text or a control character anywhere (a row, a
-  header, a tile label), and by default one holding a character its
-  embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
-  background and the application is told (`Application::draw_failed`). A
-  host showing arbitrary names (files, hosts) opts in to drawing such
-  characters as U+FFFD: `Surface::set_missing_glyphs(MissingGlyphs::Replace)`.
+- **Whole frames or nothing.** `manyui-raster` (`unicode-raster`
+  `93ccd4f`, MUI-057) draws public text in both directions, shaped, with
+  Noto Sans Arabic and Hebrew beside Noto Sans, each field as its own
+  bidirectional isolate, and control characters as visible escapes. A
+  character none of its fonts can draw (CJK, emoji, …) is drawn as the
+  host chose, with no default: `Surface::new(theme, missing)` and
+  `WindowOptions::new(missing)` take a `MissingGlyphs`. Most screens
+  choose `Replace`, one U+FFFD per grapheme cluster. A screen where a
+  replaced character could mislead (a destructive confirmation, where two
+  different names must never look alike) chooses `Refuse`, also with
+  `Surface::set_missing_glyphs` for that screen; the window then
+  shows its background and the application is told
+  (`Application::draw_failed`), with the script and the offset, never the
+  text.
 
 ## Assistive technology
 
@@ -77,6 +84,24 @@ window alone, named by its title, while the background is shown.
     keeps the instruments of the document drawn with the frame and
     publishes them with its tree (`Surface::instruments`,
     `AccessBridge::update_with`).
+- Text in both directions (MUI-057, UT-34): the screen's language
+  (`Document::with_lang`) is set on every node (`Node::language`) and its
+  base direction on the window (`Node::text_direction`). A text entry
+  (MUI-048) is an AccessKit `TextInput`, read only (this window does not
+  edit entries yet), holding one text run: its value, its characters
+  (grapheme clusters), and its direction by the first strong character
+  of the field, else the screen's base direction (UT-05); its caret is a
+  collapsed text selection. The surface keeps the document's language
+  and direction with the frame (`Surface::locale`,
+  `AccessBridge::update_with_locale`). What reaches AT-SPI on Linux with
+  `accesskit_atspi_common` 0.21.2: the language only as the text
+  attribute `language`, and only on nodes with the Text interface, which
+  are those with text runs: text entries. Labels, buttons and the other
+  nodes say no language over AT-SPI, the Accessible interface's locale
+  is always empty, and no direction is exported. Speech follows the
+  logical order, which is right for right-to-left text and is also why
+  an override cannot disguise a name in speech. Masked fields have no
+  text run. See `docs/accessibility.md`.
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
@@ -154,8 +179,10 @@ and keys; the application acts on them.
 MIT. Every dependency is permissive: `cargo deny check licenses bans
 sources` runs in the tests (MUI-054) and refuses copyleft and unknown
 licences, `gui-slint` and Slint, and unknown git sources. `manyui-raster`
-embeds Noto Sans under the SIL Open Font License 1.1: ship
-`manyui_raster::NOTO_SANS_NOTICE` with any binary.
+embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew under the SIL
+Open Font License 1.1: ship every notice of `manyui_raster::FONT_NOTICES`
+(each family, its directory under `fonts/` and its `OFL.txt`) with any
+binary, rather than naming a font directory.
 
 ## Build
 
@@ -163,6 +190,7 @@ embeds Noto Sans under the SIL Open Font License 1.1: ship
 cargo test                      # headless; needs cargo-deny
 cargo run --example demo        # needs a Wayland or X11 display
 cargo run --example instruments -- fr   # instrument pages, fr or en
+cargo run --example names -- he         # file names, ar or he
 nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
 

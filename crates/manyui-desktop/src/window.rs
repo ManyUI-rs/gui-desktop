@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use manyui_core::Labels;
-use manyui_raster::PixelRect;
+use manyui_raster::{MissingGlyphs, PixelRect};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -108,15 +108,25 @@ pub struct WindowOptions {
     pub theme: Theme,
     /// The product shown in the header, if any (public text).
     pub product: Option<String>,
+    /// What the window draws for a character none of the embedded fonts
+    /// can draw, chosen by the host (see [`Surface::new`]).
+    pub missing_glyphs: MissingGlyphs,
 }
 
-impl Default for WindowOptions {
-    fn default() -> Self {
+impl WindowOptions {
+    /// Options with `missing_glyphs`, the host's explicit choice, never a
+    /// default: [`MissingGlyphs::Replace`] for most screens,
+    /// [`MissingGlyphs::Refuse`] where a replaced character could mislead,
+    /// such as a destructive confirmation. The rest: the title `ManyUI`,
+    /// 1024 × 768 logical pixels, the default theme and no product.
+    #[must_use]
+    pub fn new(missing_glyphs: MissingGlyphs) -> Self {
         Self {
             title: "ManyUI".into(),
             size: (1024, 768),
             theme: Theme::default(),
             product: None,
+            missing_glyphs,
         }
     }
 }
@@ -158,7 +168,8 @@ impl std::error::Error for RunError {}
 ///
 /// See [`RunError`].
 pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError> {
-    let mut surface = Surface::new(options.theme).map_err(|_| RunError::Font)?;
+    let mut surface =
+        Surface::new(options.theme, options.missing_glyphs).map_err(|_| RunError::Font)?;
     surface.set_product(options.product.clone());
     // Opened on the first copy only.
     #[cfg(feature = "clipboard")]
@@ -356,9 +367,10 @@ impl<A: Application> Handler<A> {
         bridge.set_labels(self.app.access_labels());
         let tree = self.surface.accessibility();
         let instruments = self.surface.instruments();
+        let locale = self.surface.locale();
         shown
             .adapter
-            .update_if_active(|| bridge.update_with(tree, instruments));
+            .update_if_active(|| bridge.update_with_locale(tree, instruments, locale));
     }
 
     /// Give the application the pen events received, located over the

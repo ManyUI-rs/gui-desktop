@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A text entry (`Role::TextInput`, MUI-048) is now an AccessKit
+  `TextInput`, read only, with one text run holding its value, instead of
+  a label; its caret is a collapsed text selection (MUI-057, UT-34).
+  AT-SPI gives it the Text and EditableText interfaces (role "entry",
+  state read-only); editing calls fail, as the window edits no entry yet.
+- **BREAKING:** the missing-glyph choice is explicit, with no default,
+  as in `manyui-raster` `93ccd4f` (MUI-057, UT-14, UT-14a).
+  `Surface::new(theme, missing_glyphs)` takes a `MissingGlyphs`, and
+  `WindowOptions` gains `missing_glyphs`, with `WindowOptions::new(missing_glyphs)`
+  in place of `impl Default`: code written for the old signatures no
+  longer builds instead of silently changing what it draws. Choose
+  `MissingGlyphs::Replace` for most screens (one U+FFFD per grapheme
+  cluster), and `MissingGlyphs::Refuse` where a replaced character could
+  mislead, such as a destructive confirmation. `set_missing_glyphs` still
+  changes it between screens. The examples choose `Replace`.
+- Font notices: ship every notice of `manyui_raster::FONT_NOTICES` (each
+  family, its directory under `fonts/` and its `OFL.txt`), instead of
+  naming the `NOTO_SANS_*_NOTICE` constants one by one.
+- `manyui-raster` pinned at `unicode-raster` `93ccd4f` (MUI-057 stage 4,
+  with the explicit missing-glyph choice and `FONT_NOTICES`; first at `3f65c66`),
+  and `manyui-core` / `manyui-gate` at `manyui-rs` `main` `d615274`, the
+  revision that raster uses (one `manyui-core` per build; raster adds
+  `manyui-cli` from the same revision). Public text is drawn in both
+  directions, shaped with harfrust, with Noto Sans Arabic and Hebrew as
+  fallback fonts, and control characters are drawn as visible escapes:
+  a frame is no longer refused for them. A refusal for a missing glyph,
+  `manyui_raster::DrawError::MissingGlyph`, now names the cluster's
+  script and its offset in the field, never the text.
 - Instruments are given to assistive technology as Orca 50.3 reads them
   (`docs/accessibility.md`): the name says what the drawing shows (name,
   value text, states, range) and the description is the host's text; no
@@ -51,6 +79,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The screen's language and direction for assistive technology
+  (MUI-057, UT-34): `access::Locale` (the document's `lang` and base
+  direction), `Surface::locale`, published with the frame's tree, and
+  `AccessBridge::update_with_locale`, which the window uses: the
+  language on every node, the base direction on the window, each text
+  entry's run in the direction of its first strong character, else the
+  base direction (UT-05). Over AT-SPI (`accesskit_atspi_common` 0.21.2)
+  only text entries say the language, as the text attribute `language`;
+  no direction is exported (`docs/accessibility.md`).
+- `examples/names.rs`: a right-to-left screen of file names in Arabic or
+  Hebrew, with its language, for the VM test's AT-SPI probe.
+- `nix/`: the VM test also runs the names example under Wayland, Arabic
+  then Hebrew, and checks over AT-SPI that each entry has the Text
+  interface, its value as text and the screen's language as its
+  `language` text attribute, and that labels have no Text interface.
+- `unicode-segmentation` (MIT OR Apache-2.0, already in the graph through
+  `manyui-raster`) for the characters of a text run, and
+  `accesskit_consumer` (MIT OR Apache-2.0, already in the graph through
+  `accesskit_winit`) as a dev-dependency.
 - `examples/instruments.rs`: the instruments of `manyui-raster`'s plant
   golden screens and four more (a KPI tile below its target, a box drawn
   as text), on six pages that fit 1024 × 768, in French or English.

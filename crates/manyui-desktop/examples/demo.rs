@@ -125,7 +125,9 @@ fn main() -> ExitCode {
     let options = WindowOptions {
         title: "ManyUI desktop demo".into(),
         product: Some("ManyUI".into()),
-        ..WindowOptions::default()
+        // Names and texts here are the example's own: a character none of
+        // the fonts draws is replaced, never refused.
+        ..WindowOptions::new(manyui_desktop::MissingGlyphs::Replace)
     };
     let demo = Demo {
         done: 0,
@@ -153,7 +155,11 @@ mod tests {
             selected: None,
         };
         for dark in [false, true] {
-            let mut surface = Surface::new(Theme { dark, accent: None }).unwrap();
+            let mut surface = Surface::new(
+                Theme { dark, accent: None },
+                manyui_desktop::MissingGlyphs::Replace,
+            )
+            .unwrap();
             surface.resize(1024, 768, 1.0);
             assert_eq!(demo.show(&mut surface), Control::Continue);
             surface.draw(&demo.labels()).unwrap();

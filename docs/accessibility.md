@@ -140,3 +140,50 @@ At Orca's default punctuation level, speech-dispatcher separates a decimal
 separator from the digits after it: « 4 ,2 bar », "4 .2 bar",
 "12,345 .6". Any application's numbers are spoken so; the texts given are
 the drawn ones.
+
+# Text in both directions over AT-SPI (MUI-057, UT-34)
+
+What the bridge gives AccessKit, from the document drawn
+(`Surface::locale`, `AccessBridge::update_with_locale`):
+
+- the screen's language (`Document::with_lang`, a BCP 47 tag) on every
+  node (`Node::language`), and its base direction (`Document::with_dir`,
+  left to right by default) on the window (`Node::text_direction`);
+- each text entry as a read-only `TextInput` (the window edits no entry
+  yet) holding one text run (`Role::TextRun`): the value, its characters
+  as grapheme clusters (`character_lengths`), the language, and the
+  direction of the field by the first-strong rule, else the screen's
+  base direction (UT-05). The caret is a collapsed text selection in
+  that run. A masked field has no run: its content is never given.
+
+What `accesskit_atspi_common` 0.21.2 passes on to AT-SPI:
+
+- **Language: text entries only.** It exports the language as one AT-SPI
+  text attribute, `language` (`GetAttributes`, `GetDefaultAttributes`,
+  `GetAttributeRun` of the Text interface), and a node has the Text
+  interface only if AccessKit's consumer says it supports text ranges: a
+  text input, or a label or document, with text runs. The bridge gives
+  runs to text entries only, so labels, headings, buttons, list items,
+  cells and instruments say no language over AT-SPI; AccessKit itself
+  still has it on them (inherited from the window).
+- **No locale.** The Accessible interface's `Locale` property is always
+  the empty string, and the Document interface's `GetLocale` is not
+  supported.
+- **No direction.** No text direction is exported, neither as an
+  attribute nor as a state.
+- **Entries.** AT-SPI role "entry", state read-only (instead of enabled
+  and sensitive, as the adapter does for read-only nodes), interfaces
+  Text and EditableText; editing calls fail, as no edit action is
+  offered.
+
+Speech follows the logical order of the text, which is right for
+right-to-left text and is also why a bidirectional override cannot
+disguise a name in speech: the characters are said as stored, whatever
+the drawing shows.
+
+Observed by the VM test `nix build -f nix tests.orca` under Wayland with
+the `names` example (`examples/names.rs`), Arabic then Hebrew: each
+entry's AT-SPI text is its value and its `language` text attribute is
+the screen's (`ar`, `he`); labels have no Text interface. The probe's
+dump of each tree is in `report.json` (`names`). Orca's speech for these
+screens, with Arabic and Hebrew voices, is not checked yet.

@@ -23,7 +23,7 @@ use manyui_raster::{
     MissingGlyphs, PixelRect, RasterKey, RasterOutcome, Scale, Target, Targets,
 };
 
-use crate::access::{AccessAction, Instruments};
+use crate::access::{AccessAction, Instruments, Locale};
 use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
 use crate::keys::{Key, KeyEvent, KeyFilter};
@@ -178,8 +178,8 @@ pub struct Surface {
     renderer: Option<GraphicalRenderer>,
     gate: Option<ControllerGate>,
     /// The frame drawn on the canvas and not yet presented, with its
-    /// pointer targets, accessibility tree and instruments.
-    pending: Option<(FrameToken, Targets, AccessTree, Instruments)>,
+    /// pointer targets, accessibility tree, instruments and locale.
+    pending: Option<(FrameToken, Targets, AccessTree, Instruments, Locale)>,
     /// The targets of the frame on screen.
     shown: Option<Targets>,
     /// The accessibility tree of the frame on screen.
@@ -187,6 +187,9 @@ pub struct Surface {
     /// The instruments of the document the frame on screen was drawn
     /// from, published with its tree.
     instruments: Option<Instruments>,
+    /// The language and base direction of the document the frame on
+    /// screen was drawn from, published with its tree.
+    locale: Option<Locale>,
     /// An action of assistive technology waiting for the frame that shows
     /// its node focused: the node's key and the action.
     queued: Option<(String, AccessAction)>,
@@ -218,12 +221,19 @@ impl std::fmt::Debug for Surface {
 }
 
 impl Surface {
-    /// A surface with `theme`, without a size or a document yet.
+    /// A surface with `theme`, without a size or a document yet, drawing a
+    /// character none of the embedded fonts can draw as `missing_glyphs`
+    /// says: the host's explicit choice, never a default (MUI-057, UT-14,
+    /// UT-14a). [`MissingGlyphs::Replace`] suits most screens: one U+FFFD
+    /// per grapheme cluster. [`MissingGlyphs::Refuse`] suits a screen where
+    /// a replaced character could mislead, such as a destructive
+    /// confirmation, where two different names must never look alike: the
+    /// frame is refused. [`Self::set_missing_glyphs`] changes it later.
     ///
     /// # Errors
     ///
     /// When the embedded font cannot be read.
-    pub fn new(theme: Theme) -> Result<Self, FontError> {
+    pub fn new(theme: Theme, missing_glyphs: MissingGlyphs) -> Result<Self, FontError> {
         Ok(Self {
             fonts: Fonts::noto_sans()?,
             theme,
@@ -235,6 +245,7 @@ impl Surface {
             shown: None,
             access: None,
             instruments: None,
+            locale: None,
             queued: None,
             blank: true,
             history: DamageHistory::new(),
@@ -245,7 +256,7 @@ impl Surface {
             redraw: true,
             footnote: None,
             clipboard: None,
-            missing_glyphs: MissingGlyphs::Refuse,
+            missing_glyphs,
         })
     }
 
@@ -352,12 +363,15 @@ impl Surface {
         clipboard.set_text(text).map_err(|_| CopyError::Failed)
     }
 
-    /// What the renderer does with a character the embedded Noto Sans
-    /// cannot draw (CJK, emoji, ...): refuse the whole frame
-    /// ([`MissingGlyphs::Refuse`], the default), or draw it as one U+FFFD
-    /// ([`MissingGlyphs::Replace`]), for hosts showing arbitrary names such
-    /// as file names. Right-to-left and control characters are refused
-    /// either way. Kept for every canvas; the next frame uses it.
+    /// What the renderer does with a character none of its embedded fonts
+    /// can draw (CJK, emoji, ...): draw one U+FFFD for the whole grapheme
+    /// cluster ([`MissingGlyphs::Replace`]), or refuse the whole frame ([`MissingGlyphs::Refuse`]), for a host that
+    /// must not show two different names alike, such as on a destructive
+    /// confirmation. The refusal names the cluster's script and its offset
+    /// in the field, never the text. Right-to-left text is drawn and
+    /// control characters are drawn as visible escapes either way. Kept for
+    /// every canvas; the next frame uses it. [`Self::new`] sets the first
+    /// choice.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         if missing != self.missing_glyphs {
             self.missing_glyphs = missing;
@@ -530,6 +544,7 @@ impl Surface {
                     targets,
                     renderer.accessibility().clone(),
                     instruments,
+                    Locale::of(gate.document()),
                 ));
                 self.blank = false;
                 Ok(())
@@ -589,6 +604,7 @@ impl Surface {
             self.shown = None;
             self.access = None;
             self.instruments = None;
+            self.locale = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
@@ -596,10 +612,11 @@ impl Surface {
             self.shown = None;
             self.access = None;
             self.instruments = None;
+            self.locale = None;
             self.queued = None;
             return Ok(Presented::Background);
         }
-        let Some((token, targets, access, instruments)) = self.pending.take() else {
+        let Some((token, targets, access, instruments, locale)) = self.pending.take() else {
             return Ok(Presented::Again);
         };
         // The frame is on screen: clicks are tested against what it drew,
@@ -607,6 +624,7 @@ impl Surface {
         self.shown = Some(targets);
         self.access = Some(access);
         self.instruments = Some(instruments);
+        self.locale = Some(locale);
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -635,6 +653,16 @@ impl Surface {
     #[must_use]
     pub fn instruments(&self) -> Option<&Instruments> {
         self.instruments.as_ref()
+    }
+
+    /// The language and base direction (MUI-057) of the document the frame
+    /// on screen was drawn from, published with [`Self::accessibility`]
+    /// and dropped with it: what
+    /// [`crate::access::AccessBridge::update_with_locale`] sets on the
+    /// nodes.
+    #[must_use]
+    pub fn locale(&self) -> Option<&Locale> {
+        self.locale.as_ref()
     }
 
     /// An action of assistive technology on the node `key` of the tree on
@@ -907,19 +935,18 @@ impl Surface {
             GraphicalRenderer::new(
                 self.fonts,
                 self.theme.style(self.product.clone()),
+                self.missing_glyphs,
                 width,
                 height,
                 physical_mm(width, height, scale_factor),
             )
             .ok()
         });
-        if let Some(renderer) = &mut self.renderer {
-            renderer.set_missing_glyphs(self.missing_glyphs);
-        }
         self.history.reset();
         self.shown = None;
         self.access = None;
         self.instruments = None;
+        self.locale = None;
         let size = self.size();
         self.pointer = self
             .pointer

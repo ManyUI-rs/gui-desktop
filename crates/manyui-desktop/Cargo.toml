@@ -6,9 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-# manyui-raster embeds Noto Sans under the SIL Open Font License 1.1:
-# packages that ship this crate must also ship that licence
-# (manyui_raster::NOTO_SANS_NOTICE holds its text).
+# manyui-raster embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew
+# under the SIL Open Font License 1.1: packages that ship this crate must
+# also ship every font's notice (manyui_raster::FONT_NOTICES lists each
+# family, its directory under fonts/ and its OFL.txt text).
 include = ["src/**", "examples/**", "tests/**", "Cargo.toml", "LICENSE"]
 readme = "../../README.md"
 
@@ -17,9 +18,9 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "7d31370cbc740e259bd084ad46264ca4a662ac3f" }
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ed39b332efd8533345bcf80c8339fe0f2ac068a8" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ed39b332efd8533345bcf80c8339fe0f2ac068a8" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "93ccd4f5817f45674d85058ae2c089861d0140ff" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 # MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor.
@@ -40,6 +41,15 @@ wayland-protocols = { version = "0.32.13", default-features = false, features = 
 # MIT OR Apache-2.0 OR Zlib: winit's display and window handles, to find
 # its wl_display and wl_surface.
 raw-window-handle = "0.6.2"
+# MIT OR Apache-2.0: grapheme clusters, the characters of a text entry's
+# text run for assistive technology (MUI-057), as manyui-raster uses them.
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+# MIT OR Apache-2.0: AccessKit's consumer, which its AT-SPI adapter reads,
+# checks what the bridge's text runs give (already in the graph through
+# accesskit_winit).
+accesskit_consumer = "0.39"
 
 [features]
 default = ["clipboard"]
@@ -57,6 +67,12 @@ missing_docs = "warn"
 [[example]]
 name = "demo"
 # Its test draws the demo's document headless.
+test = true
+
+[[example]]
+name = "names"
+# File names in Arabic or Hebrew (MUI-057), for the AT-SPI probe of the
+# VM test (nix/); its test checks each entry's language and direction.
 test = true
 
 [[example]]

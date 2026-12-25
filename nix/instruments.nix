@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Sébastien Celles
 # SPDX-License-Identifier: MIT
 
-# examples/instruments.rs built with crane, as DiskMap's NixOS
-# repository packages its graphical interface: winit, softbuffer and the
-# clipboard open the Wayland, X11 and keyboard libraries at run time
-# (dlopen), so they are put on its library path; nothing is linked at
-# build time. AccessKit speaks AT-SPI over D-Bus in pure Rust.
+# examples/instruments.rs and examples/names.rs built with crane, as
+# DiskMap's NixOS repository packages its graphical interface: winit,
+# softbuffer and the clipboard open the Wayland, X11 and keyboard
+# libraries at run time (dlopen), so they are put on its library path;
+# nothing is linked at build time. AccessKit speaks AT-SPI over D-Bus in
+# pure Rust.
 {
   craneLib,
   src,
@@ -35,7 +36,7 @@ let
     strictDeps = true;
     pname = "manyui-desktop-instruments";
     version = "0.1.0";
-    cargoExtraArgs = "--locked -p manyui-desktop --example instruments";
+    cargoExtraArgs = "--locked -p manyui-desktop --example instruments --example names";
     # The tests run headless with cargo test; the VM test runs the window.
     doCheck = false;
   };
@@ -46,14 +47,16 @@ craneLib.buildPackage (
   // {
     inherit cargoArtifacts;
     nativeBuildInputs = [ makeWrapper ];
-    # An example, not a binary: copied from the build.
+    # Examples, not binaries: copied from the build.
     installPhaseCommand = ''
-      install -Dm755 target/release/examples/instruments $out/bin/manyui-instruments
-      wrapProgram $out/bin/manyui-instruments \
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibraries}
+      for example in instruments names; do
+        install -Dm755 target/release/examples/$example $out/bin/manyui-$example
+        wrapProgram $out/bin/manyui-$example \
+          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibraries}
+      done
     '';
     meta = {
-      description = "Fixed ManyUI instrument screens, for screen reader checks";
+      description = "Fixed ManyUI instrument and file name screens, for screen reader checks";
       license = lib.licenses.mit;
       mainProgram = "manyui-instruments";
       platforms = lib.platforms.linux;

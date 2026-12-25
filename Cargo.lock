@@ -870,6 +870,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts",
+ "smallvec",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1061,10 +1073,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "manyui-cli"
+version = "0.1.0"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=d615274c5b816149019d037d12a17a90b8d2856f#d615274c5b816149019d037d12a17a90b8d2856f"
+dependencies = [
+ "manyui-core",
+ "unicode-bidi",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "manyui-core"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=d615274c5b816149019d037d12a17a90b8d2856f#d615274c5b816149019d037d12a17a90b8d2856f"
 dependencies = [
+ "unicode-bidi",
  "unicode-segmentation",
  "zeroize",
 ]
@@ -1074,6 +1097,7 @@ name = "manyui-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "accesskit_winit",
  "arboard",
  "manyui-core",
@@ -1081,6 +1105,7 @@ dependencies = [
  "manyui-raster",
  "raw-window-handle",
  "softbuffer",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -1090,7 +1115,7 @@ dependencies = [
 [[package]]
 name = "manyui-gate"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=d615274c5b816149019d037d12a17a90b8d2856f#d615274c5b816149019d037d12a17a90b8d2856f"
 dependencies = [
  "manyui-core",
 ]
@@ -1098,13 +1123,18 @@ dependencies = [
 [[package]]
 name = "manyui-raster"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=7d31370cbc740e259bd084ad46264ca4a662ac3f#7d31370cbc740e259bd084ad46264ca4a662ac3f"
+source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=93ccd4f5817f45674d85058ae2c089861d0140ff#93ccd4f5817f45674d85058ae2c089861d0140ff"
 dependencies = [
+ "harfrust",
+ "manyui-cli",
  "manyui-core",
  "manyui-gate",
  "resvg",
  "swash",
+ "unicode-bidi",
  "unicode-linebreak",
+ "unicode-script",
+ "unicode-segmentation",
  "zeno",
 ]
 
@@ -2354,6 +2384,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicode-bidi"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2364,6 +2400,12 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
+name = "unicode-script"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
 
 [[package]]
 name = "unicode-segmentation"

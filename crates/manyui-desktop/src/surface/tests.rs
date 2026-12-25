@@ -91,7 +91,7 @@ pub(super) fn choices() -> Document {
 }
 
 pub(super) fn surface(doc: Document) -> Surface {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(800, 600, 1.0);
     surface.show(doc).unwrap();
     surface
@@ -182,7 +182,7 @@ fn exits_pass_before_any_frame_and_application_keys_are_returned() {
         Input::Key(Key::Letter('t'))
     );
     assert_eq!(surface.key(key(Key::Back)), Input::Key(Key::Back));
-    let mut empty = Surface::new(Theme::default()).unwrap();
+    let mut empty = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     assert_eq!(empty.key(key(Key::Cancel)), Input::Cancel);
     assert_eq!(empty.key(key(Key::Down)), Input::Ignored);
     assert_eq!(empty.draw(&Labels::english()), Err(DrawError::NoDocument));
@@ -216,7 +216,7 @@ fn a_slot_is_refused_and_the_screen_kept() {
 
 #[test]
 fn a_host_focus_must_be_an_enabled_choice() {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(800, 600, 1.0);
     assert_eq!(
         surface.show_focused(choices(), Some("z")),
@@ -404,10 +404,13 @@ fn a_new_size_or_theme_closes_keys_until_a_frame_is_presented() {
 
 #[test]
 fn a_refused_frame_shows_the_background_never_an_older_screen() {
-    let mut surface = Surface::new(Theme {
-        dark: true,
-        accent: None,
-    })
+    let mut surface = Surface::new(
+        Theme {
+            dark: true,
+            accent: None,
+        },
+        crate::MissingGlyphs::Replace,
+    )
     .unwrap();
     let mut target = Memory::new(2);
     assert_eq!(surface.present(&mut target), Err(PresentError::NoCanvas));

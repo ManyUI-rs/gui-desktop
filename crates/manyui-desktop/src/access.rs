@@ -23,8 +23,12 @@
 //!
 //! Instruments (MUI-056) are mapped with what the document drawn says of
 //! them ([`Instruments`]): see [`instrument`].
+//!
+//! The screen's language and base direction ([`Locale`]) are set on the
+//! nodes, and each text entry is given a text run with its direction
+//! (MUI-057): see [`text`] for what of them reaches AT-SPI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use accesskit::{
     Action, ActionRequest, Node, NodeId, Rect, Role as AkRole, SortDirection, Toggled, TreeId,
@@ -33,8 +37,10 @@ use accesskit::{
 use manyui_raster::{AccessNode, AccessTree, Role};
 
 pub mod instrument;
+pub mod text;
 
 pub use instrument::Instruments;
+pub use text::Locale;
 
 /// The key of the window node, root of every tree.
 const WINDOW: &str = "window";
@@ -145,6 +151,8 @@ pub struct AccessBridge {
     labels: AccessLabels,
     ids: HashMap<String, NodeId>,
     keys: HashMap<NodeId, String>,
+    /// The text runs of the last tree given: no action is taken on them.
+    runs: HashSet<NodeId>,
     next: u64,
 }
 
@@ -158,6 +166,7 @@ impl AccessBridge {
             labels: AccessLabels::english(),
             ids: HashMap::new(),
             keys: HashMap::new(),
+            runs: HashSet::new(),
             next: 0,
         }
     }
@@ -184,9 +193,25 @@ impl AccessBridge {
         tree: Option<&AccessTree>,
         instruments: Option<&Instruments>,
     ) -> TreeUpdate {
+        self.update_with_locale(tree, instruments, None)
+    }
+
+    /// As [`Self::update_with`], with the language and base direction of
+    /// the document that frame was drawn from ([`crate::Surface::locale`],
+    /// MUI-057): the language on every node, the base direction on the
+    /// window. Text entries get their text run either way, in the
+    /// direction of their first strong character, else the base direction
+    /// (left to right without a locale).
+    pub fn update_with_locale(
+        &mut self,
+        tree: Option<&AccessTree>,
+        instruments: Option<&Instruments>,
+        locale: Option<&Locale>,
+    ) -> TreeUpdate {
         let nodes = tree.map_or(&[][..], AccessTree::nodes);
         let root = self.id(WINDOW);
         if nodes.is_empty() {
+            self.runs.clear();
             self.keep(&[WINDOW]);
             let mut window = Node::new(AkRole::Window);
             window.set_label(self.title.clone());
@@ -208,28 +233,59 @@ impl AccessBridge {
                 .find_map(|child| nodes.get(*child)?.position.map(|(_, size)| size));
             set_sizes[parent] = size;
         }
+        let fallback = Locale::default();
+        let text = locale.unwrap_or(&fallback);
         let mut update = Vec::with_capacity(nodes.len());
+        let mut keys: Vec<String> = nodes.iter().map(|node| node.key.clone()).collect();
+        let mut runs = Vec::new();
         for (index, node) in nodes.iter().enumerate() {
             let mut out = map_node(node, instruments, &self.labels);
             if let Some(size) = set_sizes[index] {
                 out.set_size_of_set(size);
             }
-            out.set_children(
-                node.children
-                    .iter()
-                    .filter_map(|child| ids.get(*child).copied())
-                    .collect::<Vec<_>>(),
-            );
+            let mut children: Vec<NodeId> = node
+                .children
+                .iter()
+                .filter_map(|child| ids.get(*child).copied())
+                .collect();
+            if node.role == Role::TextInput {
+                // Its text run, after its children, under a key no raster
+                // node has.
+                let key = format!("text-run:{}", node.key);
+                let run = self.id(&key);
+                let value = node.value.as_deref().unwrap_or_default();
+                let mut run_node = text::run(value, text.text_direction(value), out.bounds());
+                if let Some(language) = locale.and_then(Locale::language) {
+                    run_node.set_language(language);
+                }
+                if let Some(caret) = node.caret {
+                    out.set_text_selection(text::caret(run, value, caret));
+                }
+                children.push(run);
+                runs.push((run, run_node));
+                keys.push(key);
+            }
+            out.set_children(children);
             if index == 0 && out.label().is_none_or(str::is_empty) {
                 out.set_label(self.title.clone());
             }
+            if let Some(locale) = locale {
+                if let Some(language) = locale.language() {
+                    out.set_language(language);
+                }
+                if index == 0 {
+                    out.set_text_direction(text::text_direction(locale.direction()));
+                }
+            }
             update.push((ids[index], out));
         }
+        self.runs = runs.iter().map(|(id, _)| *id).collect();
+        update.extend(runs);
         let focus = tree
             .and_then(AccessTree::focus)
             .and_then(|node| self.ids.get(&node.key).copied())
             .unwrap_or(ids[0]);
-        let keys: Vec<&str> = nodes.iter().map(|node| node.key.as_str()).collect();
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         self.keep(&keys);
         TreeUpdate {
             nodes: update,
@@ -254,6 +310,9 @@ impl AccessBridge {
             Action::ScrollIntoView => AccessAction::ScrollIntoView,
             _ => return None,
         };
+        if self.runs.contains(&request.target_node) {
+            return None;
+        }
         let key = self.keys.get(&request.target_node)?;
         Some((key.as_str(), action))
     }
@@ -310,6 +369,8 @@ pub fn role(role: Role) -> AkRole {
         // Without the document's instrument: a group. The bridge makes it
         // a meter or an image from the instrument's kind.
         Role::Instrument => AkRole::Group,
+        // A text entry (MUI-048), with its text run (MUI-057).
+        Role::TextInput => AkRole::TextInput,
         // Role is non-exhaustive: text, and anything newer, is read as text.
         _ => AkRole::Label,
     }
@@ -374,6 +435,11 @@ fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &Acces
     }
     if node.disabled {
         out.set_disabled();
+    }
+    if node.role == Role::TextInput {
+        // This window does not edit entries yet: it sends no
+        // RasterKey::Edit.
+        out.set_read_only();
     }
     if let Some(checked) = node.checked {
         out.set_toggled(Toggled::from(checked));
@@ -480,3 +546,5 @@ fn set_bounds(out: &mut Node, node: &AccessNode) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
