@@ -1,0 +1,10 @@
+{
+  "nixpkgs": {
+    "url": "https://github.com/NixOS/nixpkgs/archive/64ac961a07ffd23b52f06ae9f6e6fc84dad7906e.tar.gz",
+    "narHash": "sha256-ZFSdGT2a6iMRkmZY7tVc6Tuxuh2+udijk/COzwU+9Uo="
+  },
+  "crane": {
+    "url": "https://github.com/ipetkov/crane/archive/5b11710bb76ad7a97764dc630775a89d34d8c019.tar.gz",
+    "narHash": "sha256-YWX0RjFUUEPLpV0YAtHc9YNWkcR8Y7RDJ97E5Dmo5gE="
+  }
+}
