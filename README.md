@@ -12,9 +12,10 @@ Design: `specification-gui-desktop/architecture/desktop-backend.md`.
 Stages 3 and 5: the window, presentation, keyboard and pointer, trees,
 tables and tiles, and assistive technology through AccessKit.
 
-- **Assistive technology: tested headless only so far.** The tree and the
-  actions are covered by headless tests; a session with a real screen
-  reader (Orca over AT-SPI) is still to be run before relying on it.
+- **Assistive technology: instruments heard with Orca.** The tree and the
+  actions are covered by headless tests; instruments are also read by
+  Orca 50.3 in a NixOS VM (`nix/`, below). The other widgets have not
+  been through Orca yet.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
@@ -51,32 +52,31 @@ window alone, named by its title, while the background is shown.
   for expandable rows) and "level n" in the row's description, in the
   host's language (`AccessLabels`, `Application::access_labels`); the
   name stays the row's cells.
-- Instruments (MUI-056, display only), named with their name, no action:
+- Instruments (MUI-056, display only), no action, no focus:
   - gauges, meters, dials, tanks, thermometers, fills, analog indicators,
     seven-segment displays and KPI tiles are AccessKit `Meter`s (AT-SPI
-    level bar), with the value as a number (the Value interface) and,
-    for the kinds drawn on a scale, its minimum and maximum (`min` and
-    `max`, or the contract's defaults); readouts without a scale give
-    their bounds only when the host sets both. A value that is not a
-    finite number gives no number: the host's `display` says it;
-  - LEDs, stack lights and bar graphs, which have no single value, are
-    `Image`s;
-  - an instrument the renderer drew as its text equivalent in a box
-    (`Targets::instrument_fallbacks`) is a `Group` saying that text only.
-- The AT-SPI adapter passes on an instrument's role, name, description
-  and number, but not its value text, nor a role description (one would
-  turn the role into "extended"). So the description says, in this
-  order and in the host's language (`AccessLabels`): the value text
-  (`display`, or the value as drawn with its unit, unless the host's
-  text holds it already), what the drawing shows by shape (an LED on or
-  off; each stack light tier by its label: on, off, blinking; each bar's
-  name and value; a KPI tile's difference from its target), the role of
-  the host's ranges the value is drawn in ("in the alarm range"), then
-  the host's text. Never a colour. The bridge works out no alarm: it says
-  where the scale draws the value; the host's text says what the host
-  derived. The surface keeps the instruments of the document drawn with
-  the frame and publishes them with its tree (`Surface::instruments`,
-  `AccessBridge::update_with`).
+    level bar); LEDs, stack lights and bar graphs are `Image`s; an
+    instrument the renderer drew as its text equivalent in a box
+    (`Targets::instrument_fallbacks`) is a `Group` (AT-SPI panel);
+  - the name says what the drawing shows, in this order and in the
+    host's language (`AccessLabels`): the instrument's name, its value
+    text (`display`, or the value as drawn with its unit, from
+    `manyui_raster::instrument_value_text`), what it shows by shape (an
+    LED on or off; each stack light tier by its label: on, off, blinking;
+    each bar's name and value; a KPI tile's difference from its target),
+    then the role of the host's range the value is drawn in ("in the
+    alarm range"); a box drawn as text is named with its name and text.
+    Never a colour. The description is the host's text, unless it only
+    repeats the value. The bridge works out no alarm: it says where the
+    scale draws the value; the host's text says what the host derived;
+  - no number and no bounds (no AT-SPI Value interface): Orca 50.3 speaks
+    a Value number as Python writes it ("4.2" on a French screen) and its
+    flat review then says "blank" instead of the name. What Orca says for
+    each kind, in French and English, is in `docs/accessibility.md`,
+    observed by the VM test `nix build -f nix tests.orca`. The surface
+    keeps the instruments of the document drawn with the frame and
+    publishes them with its tree (`Surface::instruments`,
+    `AccessBridge::update_with`).
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
@@ -162,4 +162,12 @@ embeds Noto Sans under the SIL Open Font License 1.1: ship
 ```sh
 cargo test                      # headless; needs cargo-deny
 cargo run --example demo        # needs a Wayland or X11 display
+cargo run --example instruments -- fr   # instrument pages, fr or en
+nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
+
+`nix/` pins nixpkgs (nixos-26.05) and crane as DiskMap's NixOS
+repository does (`pins.json`), packages the instruments example
+(`instruments.nix`) and holds the VM test (`tests/orca-instruments.nix`,
+with the pyatspi probe `tests/atspi-probe.py`). It writes `report.json`,
+the AT-SPI trees and Orca's debug logs to its output.
