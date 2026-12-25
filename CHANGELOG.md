@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `unicode-raster` `3f65c66` (MUI-057 stage 4),
+  and `manyui-core` / `manyui-gate` at `manyui-rs` `main` `d615274`, the
+  revision that raster uses (one `manyui-core` per build; raster adds
+  `manyui-cli` from the same revision). Public text is drawn in both
+  directions, shaped with harfrust, with Noto Sans Arabic and Hebrew as
+  fallback fonts, and control characters are drawn as visible escapes:
+  a frame is no longer refused for them. A refusal for a missing glyph,
+  `manyui_raster::DrawError::MissingGlyph`, now names the cluster's
+  script and its offset in the field, never the text.
 - Instruments are given to assistive technology as Orca 50.3 reads them
   (`docs/accessibility.md`): the name says what the drawing shows (name,
   value text, states, range) and the description is the host's text; no

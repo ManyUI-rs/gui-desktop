@@ -404,7 +404,10 @@ fn missing_glyphs_refuse_by_default_and_are_replaced_on_request() {
     surface.show(names).unwrap();
     assert_eq!(
         surface.draw(&Labels::english()),
-        Err(DrawError::Refused(manyui_raster::DrawError::MissingGlyph))
+        Err(DrawError::Refused(manyui_raster::DrawError::MissingGlyph {
+            script: "Han",
+            offset: 0
+        }))
     );
     surface.set_missing_glyphs(MissingGlyphs::Replace);
     assert!(surface.needs_redraw());
