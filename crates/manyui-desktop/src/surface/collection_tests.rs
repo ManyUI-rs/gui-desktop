@@ -378,7 +378,7 @@ fn the_footnote_stays_under_every_screen_shown_after_it() {
 }
 
 #[test]
-fn missing_glyphs_refuse_by_default_and_are_replaced_on_request() {
+fn missing_glyphs_are_replaced_by_default_and_refused_on_request() {
     let names = Document::new(
         "names".into(),
         "Names".into(),
@@ -398,10 +398,18 @@ fn missing_glyphs_refuse_by_default_and_are_replaced_on_request() {
         }]),
     )
     .unwrap();
+    // MUI-057 (UT-14): one U+FFFD per grapheme cluster by default.
     let mut surface = Surface::new(Theme::default()).unwrap();
-    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Refuse);
+    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Replace);
     surface.resize(800, 600, 1.0);
     surface.show(names).unwrap();
+    surface.draw(&Labels::english()).unwrap();
+    assert_eq!(surface.present(&mut Memory::new(2)), Ok(Presented::Frame));
+    // A host that must not show a look-alike refuses instead (UT-14a):
+    // the error names the script and the offset in the field, never the
+    // text.
+    surface.set_missing_glyphs(MissingGlyphs::Refuse);
+    assert!(surface.needs_redraw());
     assert_eq!(
         surface.draw(&Labels::english()),
         Err(DrawError::Refused(manyui_raster::DrawError::MissingGlyph {
@@ -409,12 +417,11 @@ fn missing_glyphs_refuse_by_default_and_are_replaced_on_request() {
             offset: 0
         }))
     );
-    surface.set_missing_glyphs(MissingGlyphs::Replace);
-    assert!(surface.needs_redraw());
-    surface.draw(&Labels::english()).unwrap();
     // Kept for every new canvas.
     surface.resize(1024, 768, 1.0);
-    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Replace);
+    assert_eq!(surface.missing_glyphs(), MissingGlyphs::Refuse);
+    assert!(surface.draw(&Labels::english()).is_err());
+    surface.set_missing_glyphs(MissingGlyphs::Replace);
     surface.draw(&Labels::english()).unwrap();
     assert_eq!(surface.present(&mut Memory::new(2)), Ok(Presented::Frame));
 }

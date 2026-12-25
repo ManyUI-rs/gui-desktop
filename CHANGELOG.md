@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `Surface`'s default for a character none of the
+  embedded fonts can draw is now `MissingGlyphs::Replace`, as in
+  `manyui-raster` (MUI-057, UT-14): one U+FFFD per grapheme cluster
+  instead of a refused frame. A host that relied on the old default, such
+  as one showing a destructive confirmation, sets
+  `MissingGlyphs::Refuse` explicitly (UT-14a).
 - `manyui-raster` pinned at `unicode-raster` `3f65c66` (MUI-057 stage 4),
   and `manyui-core` / `manyui-gate` at `manyui-rs` `main` `d615274`, the
   revision that raster uses (one `manyui-core` per build; raster adds

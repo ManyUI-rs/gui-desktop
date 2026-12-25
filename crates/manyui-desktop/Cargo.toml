@@ -6,9 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-# manyui-raster embeds Noto Sans under the SIL Open Font License 1.1:
-# packages that ship this crate must also ship that licence
-# (manyui_raster::NOTO_SANS_NOTICE holds its text).
+# manyui-raster embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew
+# under the SIL Open Font License 1.1: packages that ship this crate must
+# also ship that licence (manyui_raster::NOTO_SANS_NOTICE,
+# NOTO_SANS_ARABIC_NOTICE and NOTO_SANS_HEBREW_NOTICE hold its text).
 include = ["src/**", "examples/**", "tests/**", "Cargo.toml", "LICENSE"]
 readme = "../../README.md"
 

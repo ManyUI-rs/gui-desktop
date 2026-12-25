@@ -48,11 +48,18 @@
 //! A document with a `Slot` is refused ([`ShowError::OnScreenOnly`]) and no
 //! `PrivateView` is ever taken: a compositor copies client buffers, so the
 //! wiping guarantees of MUI-050 cannot hold in a window. A frame the
-//! renderer cannot draw whole is refused ([`DrawError::Refused`]): among
-//! others, by default, text with a character the embedded Noto Sans has no
-//! glyph for (CJK, emoji), anywhere in the frame. A host showing arbitrary
-//! names opts in to drawing such characters as U+FFFD
-//! ([`Surface::set_missing_glyphs`] with [`MissingGlyphs::Replace`]).
+//! renderer cannot draw whole is refused ([`DrawError::Refused`]).
+//!
+//! # Text in both directions (MUI-057)
+//!
+//! Public text is drawn in both directions and shaped (Latin, Greek,
+//! Cyrillic, Arabic, Hebrew), each field as its own bidirectional
+//! isolate, and control characters are drawn as visible escapes. A
+//! character none of the embedded fonts has a glyph for (CJK, emoji) is
+//! drawn as one U+FFFD per grapheme cluster by default; a host that must
+//! not show two different names alike refuses the frame instead
+//! ([`Surface::set_missing_glyphs`] with [`MissingGlyphs::Refuse`]), and
+//! the refusal names the script and the offset, never the text.
 //!
 //! # Assistive technology
 //!
@@ -83,8 +90,11 @@
 //!
 //! # Fonts
 //!
-//! `manyui-raster` embeds Noto Sans under the SIL Open Font License 1.1:
-//! ship [`manyui_raster::NOTO_SANS_NOTICE`] with any binary.
+//! `manyui-raster` embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew
+//! under the SIL Open Font License 1.1: ship
+//! [`manyui_raster::NOTO_SANS_NOTICE`],
+//! [`manyui_raster::NOTO_SANS_ARABIC_NOTICE`] and
+//! [`manyui_raster::NOTO_SANS_HEBREW_NOTICE`] with any binary.
 
 pub mod access;
 pub mod clipboard;

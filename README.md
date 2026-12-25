@@ -19,13 +19,17 @@ tables and tiles, and assistive technology through AccessKit.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`7d31370`) refuses a frame
-  holding right-to-left text or a control character anywhere (a row, a
-  header, a tile label), and by default one holding a character its
-  embedded Noto Sans cannot draw (CJK, emoji, …). The window then shows its
-  background and the application is told (`Application::draw_failed`). A
-  host showing arbitrary names (files, hosts) opts in to drawing such
-  characters as U+FFFD: `Surface::set_missing_glyphs(MissingGlyphs::Replace)`.
+- **Whole frames or nothing.** `manyui-raster` (`unicode-raster`
+  `3f65c66`, MUI-057) draws public text in both directions, shaped, with
+  Noto Sans Arabic and Hebrew beside Noto Sans, each field as its own
+  bidirectional isolate, and control characters as visible escapes. A
+  character none of its fonts can draw (CJK, emoji, …) is drawn as one
+  U+FFFD per grapheme cluster by default. A host that must not show two
+  different names alike (a destructive confirmation) refuses instead:
+  `Surface::set_missing_glyphs(MissingGlyphs::Refuse)`; the window then
+  shows its background and the application is told
+  (`Application::draw_failed`), with the script and the offset, never the
+  text.
 
 ## Assistive technology
 
@@ -154,8 +158,9 @@ and keys; the application acts on them.
 MIT. Every dependency is permissive: `cargo deny check licenses bans
 sources` runs in the tests (MUI-054) and refuses copyleft and unknown
 licences, `gui-slint` and Slint, and unknown git sources. `manyui-raster`
-embeds Noto Sans under the SIL Open Font License 1.1: ship
-`manyui_raster::NOTO_SANS_NOTICE` with any binary.
+embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew under the SIL
+Open Font License 1.1: ship `manyui_raster::NOTO_SANS_NOTICE`,
+`NOTO_SANS_ARABIC_NOTICE` and `NOTO_SANS_HEBREW_NOTICE` with any binary.
 
 ## Build
 

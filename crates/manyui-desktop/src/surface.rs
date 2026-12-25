@@ -245,7 +245,7 @@ impl Surface {
             redraw: true,
             footnote: None,
             clipboard: None,
-            missing_glyphs: MissingGlyphs::Refuse,
+            missing_glyphs: MissingGlyphs::default(),
         })
     }
 
@@ -352,12 +352,15 @@ impl Surface {
         clipboard.set_text(text).map_err(|_| CopyError::Failed)
     }
 
-    /// What the renderer does with a character the embedded Noto Sans
-    /// cannot draw (CJK, emoji, ...): refuse the whole frame
-    /// ([`MissingGlyphs::Refuse`], the default), or draw it as one U+FFFD
-    /// ([`MissingGlyphs::Replace`]), for hosts showing arbitrary names such
-    /// as file names. Right-to-left and control characters are refused
-    /// either way. Kept for every canvas; the next frame uses it.
+    /// What the renderer does with a character none of its embedded fonts
+    /// can draw (CJK, emoji, ...): draw one U+FFFD for the whole grapheme
+    /// cluster ([`MissingGlyphs::Replace`], the default since MUI-057), or
+    /// refuse the whole frame ([`MissingGlyphs::Refuse`]), for a host that
+    /// must not show two different names alike, such as on a destructive
+    /// confirmation. The refusal names the cluster's script and its offset
+    /// in the field, never the text. Right-to-left text is drawn and
+    /// control characters are drawn as visible escapes either way. Kept for
+    /// every canvas; the next frame uses it.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         if missing != self.missing_glyphs {
             self.missing_glyphs = missing;
