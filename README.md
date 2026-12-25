@@ -20,13 +20,16 @@ tables and tiles, and assistive technology through AccessKit.
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
 - **Whole frames or nothing.** `manyui-raster` (`unicode-raster`
-  `3f65c66`, MUI-057) draws public text in both directions, shaped, with
+  `93ccd4f`, MUI-057) draws public text in both directions, shaped, with
   Noto Sans Arabic and Hebrew beside Noto Sans, each field as its own
   bidirectional isolate, and control characters as visible escapes. A
-  character none of its fonts can draw (CJK, emoji, …) is drawn as one
-  U+FFFD per grapheme cluster by default. A host that must not show two
-  different names alike (a destructive confirmation) refuses instead:
-  `Surface::set_missing_glyphs(MissingGlyphs::Refuse)`; the window then
+  character none of its fonts can draw (CJK, emoji, …) is drawn as the
+  host chose, with no default: `Surface::new(theme, missing)` and
+  `WindowOptions::new(missing)` take a `MissingGlyphs`. Most screens
+  choose `Replace`, one U+FFFD per grapheme cluster. A screen where a
+  replaced character could mislead (a destructive confirmation, where two
+  different names must never look alike) chooses `Refuse`, also with
+  `Surface::set_missing_glyphs` for that screen; the window then
   shows its background and the application is told
   (`Application::draw_failed`), with the script and the offset, never the
   text.
@@ -177,8 +180,9 @@ MIT. Every dependency is permissive: `cargo deny check licenses bans
 sources` runs in the tests (MUI-054) and refuses copyleft and unknown
 licences, `gui-slint` and Slint, and unknown git sources. `manyui-raster`
 embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew under the SIL
-Open Font License 1.1: ship `manyui_raster::NOTO_SANS_NOTICE`,
-`NOTO_SANS_ARABIC_NOTICE` and `NOTO_SANS_HEBREW_NOTICE` with any binary.
+Open Font License 1.1: ship every notice of `manyui_raster::FONT_NOTICES`
+(each family, its directory under `fonts/` and its `OFL.txt`) with any
+binary, rather than naming a font directory.
 
 ## Build
 

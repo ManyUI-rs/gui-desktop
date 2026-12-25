@@ -14,13 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a label; its caret is a collapsed text selection (MUI-057, UT-34).
   AT-SPI gives it the Text and EditableText interfaces (role "entry",
   state read-only); editing calls fail, as the window edits no entry yet.
-- **Breaking:** `Surface`'s default for a character none of the
-  embedded fonts can draw is now `MissingGlyphs::Replace`, as in
-  `manyui-raster` (MUI-057, UT-14): one U+FFFD per grapheme cluster
-  instead of a refused frame. A host that relied on the old default, such
-  as one showing a destructive confirmation, sets
-  `MissingGlyphs::Refuse` explicitly (UT-14a).
-- `manyui-raster` pinned at `unicode-raster` `3f65c66` (MUI-057 stage 4),
+- **BREAKING:** the missing-glyph choice is explicit, with no default,
+  as in `manyui-raster` `93ccd4f` (MUI-057, UT-14, UT-14a).
+  `Surface::new(theme, missing_glyphs)` takes a `MissingGlyphs`, and
+  `WindowOptions` gains `missing_glyphs`, with `WindowOptions::new(missing_glyphs)`
+  in place of `impl Default`: code written for the old signatures no
+  longer builds instead of silently changing what it draws. Choose
+  `MissingGlyphs::Replace` for most screens (one U+FFFD per grapheme
+  cluster), and `MissingGlyphs::Refuse` where a replaced character could
+  mislead, such as a destructive confirmation. `set_missing_glyphs` still
+  changes it between screens. The examples choose `Replace`.
+- Font notices: ship every notice of `manyui_raster::FONT_NOTICES` (each
+  family, its directory under `fonts/` and its `OFL.txt`), instead of
+  naming the `NOTO_SANS_*_NOTICE` constants one by one.
+- `manyui-raster` pinned at `unicode-raster` `93ccd4f` (MUI-057 stage 4,
+  with the explicit missing-glyph choice and `FONT_NOTICES`; first at `3f65c66`),
   and `manyui-core` / `manyui-gate` at `manyui-rs` `main` `d615274`, the
   revision that raster uses (one `manyui-core` per build; raster adds
   `manyui-cli` from the same revision). Public text is drawn in both

@@ -508,7 +508,7 @@ fn pad_document() -> Document {
 
 #[test]
 fn positions_are_located_over_the_presented_frame_only() {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     // A HiDPI window: 2 physical pixels per logical pixel.
     surface.resize(1600, 1200, 2.0);
     surface.show(pad_document()).unwrap();

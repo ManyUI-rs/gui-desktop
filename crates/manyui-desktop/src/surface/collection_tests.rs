@@ -139,7 +139,7 @@ pub(super) fn treemap() -> Document {
 }
 
 pub(super) fn shown(document: Document) -> (Surface, Memory) {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(1024, 768, 1.0);
     surface.show(document).unwrap();
     let mut target = Memory::new(2);
@@ -199,7 +199,7 @@ fn left_and_right_walk_a_tree_and_are_the_applications_elsewhere() {
         Some(&ItemAction::Toggle("/home/docs".into()))
     );
     // On a screen of choices only, Left and Right are the application's.
-    let mut plain = Surface::new(Theme::default()).unwrap();
+    let mut plain = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     plain.resize(800, 600, 1.0);
     plain
         .show(
@@ -334,7 +334,7 @@ fn a_click_on_a_tree_row_moves_the_focus_to_the_tree() {
 
 #[test]
 fn the_tile_area_follows_the_window() {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     assert_eq!(surface.tiles_size(), None);
     surface.resize(1024, 768, 1.0);
     let (width, height) = surface.tiles_size().unwrap();
@@ -346,7 +346,7 @@ fn the_tile_area_follows_the_window() {
 
 #[test]
 fn the_footnote_stays_under_every_screen_shown_after_it() {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(1024, 768, 1.0);
     assert_eq!(
         surface.set_footnote(Some("Tab: zone\u{7}")),
@@ -378,7 +378,7 @@ fn the_footnote_stays_under_every_screen_shown_after_it() {
 }
 
 #[test]
-fn missing_glyphs_are_replaced_by_default_and_refused_on_request() {
+fn missing_glyphs_are_the_hosts_choice_from_the_start_and_on_request() {
     let names = Document::new(
         "names".into(),
         "Names".into(),
@@ -398,11 +398,11 @@ fn missing_glyphs_are_replaced_by_default_and_refused_on_request() {
         }]),
     )
     .unwrap();
-    // MUI-057 (UT-14): one U+FFFD per grapheme cluster by default.
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    // MUI-057 (UT-14): one U+FFFD per grapheme cluster, as chosen.
+    let mut surface = Surface::new(Theme::default(), MissingGlyphs::Replace).unwrap();
     assert_eq!(surface.missing_glyphs(), MissingGlyphs::Replace);
     surface.resize(800, 600, 1.0);
-    surface.show(names).unwrap();
+    surface.show(names.clone()).unwrap();
     surface.draw(&Labels::english()).unwrap();
     assert_eq!(surface.present(&mut Memory::new(2)), Ok(Presented::Frame));
     // A host that must not show a look-alike refuses instead (UT-14a):
@@ -424,6 +424,12 @@ fn missing_glyphs_are_replaced_by_default_and_refused_on_request() {
     surface.set_missing_glyphs(MissingGlyphs::Replace);
     surface.draw(&Labels::english()).unwrap();
     assert_eq!(surface.present(&mut Memory::new(2)), Ok(Presented::Frame));
+    // Refused from the first frame when the host builds it so.
+    let mut refusing = Surface::new(Theme::default(), MissingGlyphs::Refuse).unwrap();
+    assert_eq!(refusing.missing_glyphs(), MissingGlyphs::Refuse);
+    refusing.resize(800, 600, 1.0);
+    refusing.show(names).unwrap();
+    assert!(refusing.draw(&Labels::english()).is_err());
 }
 
 #[derive(Clone, Default)]
@@ -446,7 +452,7 @@ impl Clipboard for Broken {
 
 #[test]
 fn copy_text_takes_public_text_only() {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     assert_eq!(surface.copy_text("/home"), Err(CopyError::Unavailable));
     let copied = Shared::default();
     surface.set_clipboard(Some(Box::new(copied.clone())));

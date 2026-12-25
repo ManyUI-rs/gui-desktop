@@ -134,7 +134,9 @@ fn main() -> ExitCode {
     let options = WindowOptions {
         title: language.pick("أسماء ManyUI", "שמות ManyUI").into(),
         product: Some("ManyUI".into()),
-        ..WindowOptions::default()
+        // Names and texts here are the example's own: a character none of
+        // the fonts draws is replaced, never refused.
+        ..WindowOptions::new(manyui_desktop::MissingGlyphs::Replace)
     };
     match run(options, Names { language }) {
         Ok(()) => ExitCode::SUCCESS,
@@ -170,7 +172,8 @@ mod tests {
     #[test]
     fn every_entry_is_drawn_and_given_with_its_language_and_direction() {
         for language in [Language::Arabic, Language::Hebrew] {
-            let mut surface = Surface::new(Theme::default()).unwrap();
+            let mut surface =
+                Surface::new(Theme::default(), manyui_desktop::MissingGlyphs::Replace).unwrap();
             surface.resize(1024, 768, 1.0);
             surface.show(document(language).unwrap()).unwrap();
             surface.draw(&Labels::english()).unwrap();

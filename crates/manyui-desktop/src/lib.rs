@@ -56,10 +56,13 @@
 //! Cyrillic, Arabic, Hebrew), each field as its own bidirectional
 //! isolate, and control characters are drawn as visible escapes. A
 //! character none of the embedded fonts has a glyph for (CJK, emoji) is
-//! drawn as one U+FFFD per grapheme cluster by default; a host that must
-//! not show two different names alike refuses the frame instead
-//! ([`Surface::set_missing_glyphs`] with [`MissingGlyphs::Refuse`]), and
-//! the refusal names the script and the offset, never the text.
+//! drawn as the host chose, with no default: [`Surface::new`] and
+//! [`WindowOptions::new`] take a [`MissingGlyphs`]. Most screens choose
+//! [`MissingGlyphs::Replace`], one U+FFFD per grapheme cluster; a screen
+//! where a replaced character could mislead, such as a destructive
+//! confirmation, chooses [`MissingGlyphs::Refuse`] (also
+//! [`Surface::set_missing_glyphs`] for one screen): the frame is refused,
+//! and the refusal names the script and the offset, never the text.
 //!
 //! # Assistive technology
 //!
@@ -91,10 +94,9 @@
 //! # Fonts
 //!
 //! `manyui-raster` embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew
-//! under the SIL Open Font License 1.1: ship
-//! [`manyui_raster::NOTO_SANS_NOTICE`],
-//! [`manyui_raster::NOTO_SANS_ARABIC_NOTICE`] and
-//! [`manyui_raster::NOTO_SANS_HEBREW_NOTICE`] with any binary.
+//! under the SIL Open Font License 1.1: ship every notice of
+//! [`manyui_raster::FONT_NOTICES`] (each family's directory under `fonts/`
+//! and its `OFL.txt`) with any binary.
 
 pub mod access;
 pub mod clipboard;

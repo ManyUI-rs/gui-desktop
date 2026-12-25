@@ -221,12 +221,19 @@ impl std::fmt::Debug for Surface {
 }
 
 impl Surface {
-    /// A surface with `theme`, without a size or a document yet.
+    /// A surface with `theme`, without a size or a document yet, drawing a
+    /// character none of the embedded fonts can draw as `missing_glyphs`
+    /// says: the host's explicit choice, never a default (MUI-057, UT-14,
+    /// UT-14a). [`MissingGlyphs::Replace`] suits most screens: one U+FFFD
+    /// per grapheme cluster. [`MissingGlyphs::Refuse`] suits a screen where
+    /// a replaced character could mislead, such as a destructive
+    /// confirmation, where two different names must never look alike: the
+    /// frame is refused. [`Self::set_missing_glyphs`] changes it later.
     ///
     /// # Errors
     ///
     /// When the embedded font cannot be read.
-    pub fn new(theme: Theme) -> Result<Self, FontError> {
+    pub fn new(theme: Theme, missing_glyphs: MissingGlyphs) -> Result<Self, FontError> {
         Ok(Self {
             fonts: Fonts::noto_sans()?,
             theme,
@@ -249,7 +256,7 @@ impl Surface {
             redraw: true,
             footnote: None,
             clipboard: None,
-            missing_glyphs: MissingGlyphs::default(),
+            missing_glyphs,
         })
     }
 
@@ -358,13 +365,13 @@ impl Surface {
 
     /// What the renderer does with a character none of its embedded fonts
     /// can draw (CJK, emoji, ...): draw one U+FFFD for the whole grapheme
-    /// cluster ([`MissingGlyphs::Replace`], the default since MUI-057), or
-    /// refuse the whole frame ([`MissingGlyphs::Refuse`]), for a host that
+    /// cluster ([`MissingGlyphs::Replace`]), or refuse the whole frame ([`MissingGlyphs::Refuse`]), for a host that
     /// must not show two different names alike, such as on a destructive
     /// confirmation. The refusal names the cluster's script and its offset
     /// in the field, never the text. Right-to-left text is drawn and
     /// control characters are drawn as visible escapes either way. Kept for
-    /// every canvas; the next frame uses it.
+    /// every canvas; the next frame uses it. [`Self::new`] sets the first
+    /// choice.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         if missing != self.missing_glyphs {
             self.missing_glyphs = missing;
@@ -928,15 +935,13 @@ impl Surface {
             GraphicalRenderer::new(
                 self.fonts,
                 self.theme.style(self.product.clone()),
+                self.missing_glyphs,
                 width,
                 height,
                 physical_mm(width, height, scale_factor),
             )
             .ok()
         });
-        if let Some(renderer) = &mut self.renderer {
-            renderer.set_missing_glyphs(self.missing_glyphs);
-        }
         self.history.reset();
         self.shown = None;
         self.access = None;

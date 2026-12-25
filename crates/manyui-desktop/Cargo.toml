@@ -8,8 +8,8 @@ rust-version.workspace = true
 repository.workspace = true
 # manyui-raster embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew
 # under the SIL Open Font License 1.1: packages that ship this crate must
-# also ship that licence (manyui_raster::NOTO_SANS_NOTICE,
-# NOTO_SANS_ARABIC_NOTICE and NOTO_SANS_HEBREW_NOTICE hold its text).
+# also ship every font's notice (manyui_raster::FONT_NOTICES lists each
+# family, its directory under fonts/ and its OFL.txt text).
 include = ["src/**", "examples/**", "tests/**", "Cargo.toml", "LICENSE"]
 readme = "../../README.md"
 
@@ -18,7 +18,7 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "3f65c667ed6b0e196ba7823ea3c3bb063f7dfbb5" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "93ccd4f5817f45674d85058ae2c089861d0140ff" }
 manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
 manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11.

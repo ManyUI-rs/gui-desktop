@@ -72,7 +72,7 @@ fn screen(lang: Option<&str>, dir: Option<Direction>, widgets: Vec<Widget>) -> D
 }
 
 fn presented(document: Document) -> Surface {
-    let mut surface = Surface::new(Theme::default()).unwrap();
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(1024, 768, 1.0);
     surface.show(document).unwrap();
     surface.draw(&Labels::english()).unwrap();
