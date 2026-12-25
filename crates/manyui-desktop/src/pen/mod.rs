@@ -5,14 +5,14 @@
 //!
 //! `winit` does not handle the compositor's tablet protocol, so the window
 //! binds `tablet-v2` itself, on `winit`'s own Wayland connection
-//! ([`wayland`]): the compositor sends a client tablet events only for its
+//! (`wayland`): the compositor sends a client tablet events only for its
 //! own surfaces, so a second connection would never get any. On X11, or
 //! on a compositor without the protocol, there is no pen input.
 //!
-//! The glue is thin and behind [`PenSource`]; everything else is headless:
-//! [`Assembler`] holds each tool's events until its frame and reports the
+//! The glue is thin and behind `PenSource`; everything else is headless:
+//! `Assembler` holds each tool's events until its frame and reports the
 //! frame, located over the drawing areas of the frame on screen
-//! ([`Shown`]). The host gets [`PenEvent`]s through
+//! (`Shown`). The host gets [`PenEvent`]s through
 //! [`crate::Application::pen`]: input, never an intent.
 
 mod assemble;

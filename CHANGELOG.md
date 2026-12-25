@@ -191,3 +191,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `examples/demo.rs`: text, choices, an action and progress.
 - `deny.toml` and a test running `cargo deny check licenses bans sources`
   (MUI-054).
+
+### Fixed
+
+- The documentation builds with `RUSTDOCFLAGS="-D warnings"`: the `pen`
+  module docs name its private items as code instead of linking them,
+  and the `Surface::set_missing_glyphs` docs are wrapped like the rest.
