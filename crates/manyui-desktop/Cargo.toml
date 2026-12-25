@@ -58,3 +58,9 @@ missing_docs = "warn"
 name = "demo"
 # Its test draws the demo's document headless.
 test = true
+
+[[example]]
+name = "instruments"
+# Fixed instrument screens in French and English, for the Orca VM test
+# (nix/); its test checks every instrument is drawn whole in the window.
+test = true
