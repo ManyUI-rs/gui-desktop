@@ -365,13 +365,13 @@ impl Surface {
 
     /// What the renderer does with a character none of its embedded fonts
     /// can draw (CJK, emoji, ...): draw one U+FFFD for the whole grapheme
-    /// cluster ([`MissingGlyphs::Replace`]), or refuse the whole frame ([`MissingGlyphs::Refuse`]), for a host that
-    /// must not show two different names alike, such as on a destructive
-    /// confirmation. The refusal names the cluster's script and its offset
-    /// in the field, never the text. Right-to-left text is drawn and
-    /// control characters are drawn as visible escapes either way. Kept for
-    /// every canvas; the next frame uses it. [`Self::new`] sets the first
-    /// choice.
+    /// cluster ([`MissingGlyphs::Replace`]), or refuse the whole frame
+    /// ([`MissingGlyphs::Refuse`]), for a host that must not show two
+    /// different names alike, such as on a destructive confirmation. The
+    /// refusal names the cluster's script and its offset in the field,
+    /// never the text. Right-to-left text is drawn and control characters
+    /// are drawn as visible escapes either way. Kept for every canvas; the
+    /// next frame uses it. [`Self::new`] sets the first choice.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         if missing != self.missing_glyphs {
             self.missing_glyphs = missing;
