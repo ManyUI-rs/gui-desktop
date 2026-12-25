@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`RasterKey::ReleaseHeld` is never needed); `RasterOutcome::Entry`
   would be a redraw, a press in an entry's box (`Target::Entry`) only
   focuses it, and a `Role::TextInput` node is given as a label.
+- `AccessLabels` gains the words said of instruments (`normal_range`,
+  `warning_range`, `alarm_range`, `on`, `off`, `blinking`,
+  `from_target`, `colon`): a host building it as a struct literal must
+  add them.
 - `manyui-raster` pinned at `main` `8bc3d11`, and `manyui-core` /
   `manyui-gate` at `manyui-rs` `main` `ccb18aa`, the revision that raster
   uses (one `manyui-core` per build). Drawing areas (`Widget::Drawing`,
@@ -39,6 +43,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Instruments for assistive technology (MUI-056): `Surface::instruments`
+  (the instruments of the document the frame on screen was drawn from,
+  published and dropped with its tree), `Instruments`, and
+  `AccessBridge::update_with`, which the window uses. Kinds with one
+  value are AccessKit `Meter`s with the number and, drawn on a scale,
+  its bounds; LEDs, stack lights and bar graphs are `Image`s; an
+  instrument drawn as its text equivalent is a `Group` saying only that
+  text. As the AT-SPI adapter drops value texts, the description says
+  the value text, what the drawing shows by shape (on, off, blinking,
+  each tier by its label, each bar, a KPI tile's difference from its
+  target), the role of the range the value is drawn in, then the host's
+  text, in English or French; never a colour, never an alarm the bridge
+  works out. `AccessBridge::update` alone gives an instrument as a
+  `Group` saying its value text.
 - Pen input (MUI-055, for Sketcher): on Wayland the window binds
   `tablet-v2` on winit's own connection (a guest `wayland-backend` on its
   `wl_display`, dropped when the event loop exits) and reports

@@ -355,7 +355,10 @@ impl<A: Application> Handler<A> {
         let bridge = &mut self.bridge;
         bridge.set_labels(self.app.access_labels());
         let tree = self.surface.accessibility();
-        shown.adapter.update_if_active(|| bridge.update(tree));
+        let instruments = self.surface.instruments();
+        shown
+            .adapter
+            .update_if_active(|| bridge.update_with(tree, instruments));
     }
 
     /// Give the application the pen events received, located over the

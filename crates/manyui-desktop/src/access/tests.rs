@@ -5,10 +5,11 @@
 
 use accesskit::{Action, ActionRequest, Node, NodeId, Role as AkRole, SortDirection, TreeId};
 use manyui_core::{
-    Align, Choice, Column, Document, FieldValue, Labels, SecretRepeat, Shading, Sort,
-    SortDirection as Direction, TableRow, Tile, Tone, TreeRow, Widget,
+    Align, Choice, Column, Document, FieldValue, InstrumentKind, Labels, NonFinite, Range,
+    RangeRole, SecretRepeat, Shading, Sort, SortDirection as Direction, TableRow, Tile, Tone,
+    TraitValue, TreeRow, Widget,
 };
-use manyui_raster::PixelRect;
+use manyui_raster::{PixelRect, Role};
 
 use super::{AccessAction, AccessBridge, AccessLabels};
 use crate::{PlatformError, PresentTarget, Presented, Surface, Theme};
@@ -483,4 +484,309 @@ fn a_drawing_area_is_a_canvas_with_its_text_equivalent() {
     assert_eq!(pad.role(), AkRole::Canvas);
     assert_eq!(pad.label(), Some("Test area"));
     assert_eq!(pad.description(), Some("No stroke"));
+}
+
+fn instrument(
+    id: &str,
+    kind: InstrumentKind,
+    (name, text, display): (&str, &str, Option<&str>),
+    ranges: Vec<Range>,
+    traits: Vec<(&str, TraitValue)>,
+) -> Widget {
+    Widget::Instrument {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        text: text.into(),
+        display: display.map(str::to_owned),
+        ranges,
+        traits: traits
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    }
+}
+
+fn plant(widget: Widget) -> Document {
+    Document::new("plant".into(), "Plant".into(), widget).unwrap()
+}
+
+fn text(text: &str) -> TraitValue {
+    TraitValue::Text(text.into())
+}
+
+fn pressure() -> Widget {
+    instrument(
+        "p",
+        InstrumentKind::Gauge,
+        ("Pression d’entrée", "4,2 bar, normale", Some("4,2 bar")),
+        vec![
+            Range {
+                from: 0.0,
+                to: 6.0,
+                role: RangeRole::Normal,
+            },
+            Range {
+                from: 8.0,
+                to: 10.0,
+                role: RangeRole::Alarm,
+            },
+        ],
+        vec![
+            ("value", TraitValue::Number(4.2)),
+            ("max", TraitValue::Number(10.0)),
+            ("step", TraitValue::Number(0.1)),
+            ("unit", text("bar")),
+        ],
+    )
+}
+
+/// The instrument node `key` of the surface's frame, mapped with its
+/// instruments and `labels`.
+fn mapped(surface: &Surface, labels: AccessLabels, key: &str) -> Node {
+    let mut bridge = AccessBridge::new("App");
+    bridge.set_labels(labels);
+    let update = bridge.update_with(surface.accessibility(), surface.instruments());
+    node(&update, &bridge, key).1.clone()
+}
+
+#[test]
+fn a_gauge_is_a_meter_with_its_value_range_and_text() {
+    let surface = presented(plant(pressure()));
+    let gauge = mapped(&surface, AccessLabels::french(), "widget:p");
+    assert_eq!(gauge.role(), AkRole::Meter);
+    assert_eq!(gauge.label(), Some("Pression d’entrée"));
+    assert_eq!(gauge.value(), Some("4,2 bar"));
+    assert_eq!(gauge.numeric_value(), Some(4.2));
+    assert_eq!(gauge.min_numeric_value(), Some(0.0));
+    assert_eq!(gauge.max_numeric_value(), Some(10.0));
+    // The adapter drops the value text: the description says it, unless
+    // the host's text holds it already, and the range the value is drawn
+    // in, by its role.
+    assert_eq!(
+        gauge.description(),
+        Some("dans la plage normale, 4,2 bar, normale")
+    );
+    assert!(!gauge.supports_action(Action::Focus));
+    assert!(!gauge.supports_action(Action::Click));
+    assert!(gauge.bounds().is_some());
+    let gauge = mapped(&surface, AccessLabels::english(), "widget:p");
+    assert_eq!(
+        gauge.description(),
+        Some("in the normal range, 4,2 bar, normale")
+    );
+}
+
+#[test]
+fn without_the_instruments_an_instrument_is_a_group_saying_its_value() {
+    let surface = presented(plant(pressure()));
+    let mut bridge = AccessBridge::new("App");
+    let update = bridge.update(surface.accessibility());
+    let (_, gauge) = node(&update, &bridge, "widget:p");
+    assert_eq!(gauge.role(), AkRole::Group);
+    assert_eq!(gauge.label(), Some("Pression d’entrée"));
+    assert_eq!(gauge.numeric_value(), None);
+    assert_eq!(gauge.description(), Some("4,2 bar, normale"));
+}
+
+#[test]
+fn a_value_written_by_the_renderer_is_said_before_the_text() {
+    let surface = presented(plant(instrument(
+        "t",
+        InstrumentKind::Thermometer,
+        ("Oil", "Warm", None),
+        vec![Range {
+            from: 60.0,
+            to: 120.0,
+            role: RangeRole::Warning,
+        }],
+        vec![("value", TraitValue::Number(75.0))],
+    )));
+    let oil = mapped(&surface, AccessLabels::english(), "widget:t");
+    assert_eq!(oil.role(), AkRole::Meter);
+    assert_eq!(oil.value(), Some("75 \u{B0}C"));
+    // The thermometer's own scale when the host gives none.
+    assert_eq!(oil.min_numeric_value(), Some(-20.0));
+    assert_eq!(oil.max_numeric_value(), Some(120.0));
+    assert_eq!(
+        oil.description(),
+        Some("75 \u{B0}C, in the warning range, Warm")
+    );
+}
+
+#[test]
+fn a_value_that_is_not_a_number_gives_no_numbers_only_the_display() {
+    let surface = presented(plant(instrument(
+        "f",
+        InstrumentKind::Tank,
+        ("Level", "Sensor fault, level unknown", Some("Sensor fault")),
+        vec![Range {
+            from: 0.0,
+            to: 100.0,
+            role: RangeRole::Normal,
+        }],
+        vec![("value", TraitValue::NonFinite(NonFinite::Nan))],
+    )));
+    let level = mapped(&surface, AccessLabels::english(), "widget:f");
+    assert_eq!(level.role(), AkRole::Meter);
+    assert_eq!(level.numeric_value(), None);
+    assert_eq!(level.value(), Some("Sensor fault"));
+    // No range is said for a value that is not drawn on the scale.
+    assert_eq!(level.description(), Some("Sensor fault, level unknown"));
+}
+
+#[test]
+fn a_kpi_tile_says_its_difference_from_the_target_and_has_no_scale() {
+    let surface = presented(plant(instrument(
+        "k",
+        InstrumentKind::Kpitile,
+        ("Energy", "Above target", None),
+        Vec::new(),
+        vec![
+            ("value", TraitValue::Number(120.0)),
+            ("target", TraitValue::Number(100.0)),
+            ("unit", text("kWh")),
+        ],
+    )));
+    let energy = mapped(&surface, AccessLabels::english(), "widget:k");
+    assert_eq!(energy.role(), AkRole::Meter);
+    assert_eq!(energy.numeric_value(), Some(120.0));
+    assert_eq!(energy.min_numeric_value(), None);
+    assert_eq!(energy.max_numeric_value(), None);
+    assert_eq!(
+        energy.description(),
+        Some("120 kWh, from target: +20 kWh, Above target")
+    );
+}
+
+#[test]
+fn an_led_is_an_image_saying_on_or_off_never_a_colour() {
+    for (on, en, fr) in [(true, "on", "allumé"), (false, "off", "éteint")] {
+        let surface = presented(plant(instrument(
+            "l",
+            InstrumentKind::Led,
+            ("Pump", "Pump state from the PLC", None),
+            Vec::new(),
+            vec![("value", TraitValue::Bool(on))],
+        )));
+        let lamp = mapped(&surface, AccessLabels::english(), "widget:l");
+        assert_eq!(lamp.role(), AkRole::Image);
+        assert_eq!(lamp.label(), Some("Pump"));
+        assert_eq!(lamp.numeric_value(), None);
+        assert_eq!(
+            lamp.description(),
+            Some(format!("{en}, Pump state from the PLC").as_str())
+        );
+        let lamp = mapped(&surface, AccessLabels::french(), "widget:l");
+        assert_eq!(
+            lamp.description(),
+            Some(format!("{fr}, Pump state from the PLC").as_str())
+        );
+    }
+}
+
+#[test]
+fn a_stack_light_says_each_tier_by_its_label_and_state() {
+    let surface = presented(plant(instrument(
+        "s",
+        InstrumentKind::Stacklight,
+        ("Line 2", "Running, warning pending", None),
+        Vec::new(),
+        vec![
+            (
+                "labels",
+                TraitValue::Array(vec![text("Fault"), text("Warning"), text("Running")]),
+            ),
+            (
+                "value",
+                TraitValue::Array(vec![text("off"), text("blink"), text("on")]),
+            ),
+        ],
+    )));
+    assert_eq!(
+        surface.instruments().unwrap().is_fallback("widget:s"),
+        Some(false)
+    );
+    let light = mapped(&surface, AccessLabels::english(), "widget:s");
+    assert_eq!(light.role(), AkRole::Image);
+    let description = light.description().unwrap();
+    assert_eq!(
+        description,
+        "Fault: off, Warning: blinking, Running: on, Running, warning pending"
+    );
+    // Never the lamps' colours.
+    for colour in ["red", "amber", "green", "blue"] {
+        assert!(!description.contains(colour), "{colour}");
+    }
+    let light = mapped(&surface, AccessLabels::french(), "widget:s");
+    assert_eq!(
+        light.description(),
+        Some(
+            "Fault\u{a0}: éteint, Warning\u{a0}: clignotant, Running\u{a0}: allumé, \
+             Running, warning pending"
+        )
+    );
+}
+
+#[test]
+fn a_bar_graph_says_each_bar_as_drawn() {
+    let surface = presented(plant(instrument(
+        "b",
+        InstrumentKind::Bargraph,
+        ("Flows", "Both pumps delivering", None),
+        Vec::new(),
+        vec![
+            (
+                "bars",
+                TraitValue::Array(vec![text("Pump A"), text("Pump B")]),
+            ),
+            (
+                "value",
+                TraitValue::Array(vec![TraitValue::Number(3.0), TraitValue::Number(4.5)]),
+            ),
+            ("unit", text("m3/h")),
+        ],
+    )));
+    let flows = mapped(&surface, AccessLabels::english(), "widget:b");
+    assert_eq!(flows.role(), AkRole::Image);
+    assert_eq!(flows.numeric_value(), None);
+    assert_eq!(
+        flows.description(),
+        Some("Pump A: 3 m3/h, Pump B: 4.5 m3/h, Both pumps delivering")
+    );
+}
+
+#[test]
+fn an_instrument_drawn_as_its_text_says_only_that_text() {
+    // A tier without a label: the renderer draws the text equivalent in a
+    // box, and the bridge says no more than that box.
+    let surface = presented(plant(instrument(
+        "s",
+        InstrumentKind::Stacklight,
+        ("Line 2", "Fault lamp lit", None),
+        Vec::new(),
+        vec![
+            (
+                "labels",
+                TraitValue::Array(vec![text("Fault"), text(" "), text("Running")]),
+            ),
+            ("value", TraitValue::Array(vec![text("on")])),
+        ],
+    )));
+    let fallbacks = surface.shown_targets().unwrap().instrument_fallbacks();
+    assert_eq!(fallbacks, [("s".to_owned(), InstrumentKind::Stacklight)]);
+    assert_eq!(
+        surface.instruments().unwrap().is_fallback("widget:s"),
+        Some(true)
+    );
+    let light = mapped(&surface, AccessLabels::english(), "widget:s");
+    assert_eq!(light.role(), AkRole::Group);
+    assert_eq!(light.label(), Some("Line 2"));
+    assert_eq!(light.value(), None);
+    assert_eq!(light.description(), Some("Fault lamp lit"));
+}
+
+#[test]
+fn the_role_of_an_instrument_alone_is_a_group() {
+    assert_eq!(super::role(Role::Instrument), AkRole::Group);
 }

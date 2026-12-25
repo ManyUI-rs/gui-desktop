@@ -23,7 +23,7 @@ use manyui_raster::{
     MissingGlyphs, PixelRect, RasterKey, RasterOutcome, Scale, Target, Targets,
 };
 
-use crate::access::AccessAction;
+use crate::access::{AccessAction, Instruments};
 use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
 use crate::keys::{Key, KeyEvent, KeyFilter};
@@ -178,12 +178,15 @@ pub struct Surface {
     renderer: Option<GraphicalRenderer>,
     gate: Option<ControllerGate>,
     /// The frame drawn on the canvas and not yet presented, with its
-    /// pointer targets and accessibility tree.
-    pending: Option<(FrameToken, Targets, AccessTree)>,
+    /// pointer targets, accessibility tree and instruments.
+    pending: Option<(FrameToken, Targets, AccessTree, Instruments)>,
     /// The targets of the frame on screen.
     shown: Option<Targets>,
     /// The accessibility tree of the frame on screen.
     access: Option<AccessTree>,
+    /// The instruments of the document the frame on screen was drawn
+    /// from, published with its tree.
+    instruments: Option<Instruments>,
     /// An action of assistive technology waiting for the frame that shows
     /// its node focused: the node's key and the action.
     queued: Option<(String, AccessAction)>,
@@ -231,6 +234,7 @@ impl Surface {
             pending: None,
             shown: None,
             access: None,
+            instruments: None,
             queued: None,
             blank: true,
             history: DamageHistory::new(),
@@ -519,10 +523,13 @@ impl Surface {
         };
         match renderer.draw(gate, labels) {
             Ok(token) => {
+                let targets = renderer.targets().clone();
+                let instruments = Instruments::new(gate.document(), targets.instrument_fallbacks());
                 self.pending = Some((
                     token,
-                    renderer.targets().clone(),
+                    targets,
                     renderer.accessibility().clone(),
+                    instruments,
                 ));
                 self.blank = false;
                 Ok(())
@@ -581,22 +588,25 @@ impl Surface {
             renderer.repaint_all();
             self.shown = None;
             self.access = None;
+            self.instruments = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
         if self.blank {
             self.shown = None;
             self.access = None;
+            self.instruments = None;
             self.queued = None;
             return Ok(Presented::Background);
         }
-        let Some((token, targets, access)) = self.pending.take() else {
+        let Some((token, targets, access, instruments)) = self.pending.take() else {
             return Ok(Presented::Again);
         };
         // The frame is on screen: clicks are tested against what it drew,
         // assistive technology reads what it drew.
         self.shown = Some(targets);
         self.access = Some(access);
+        self.instruments = Some(instruments);
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -616,6 +626,15 @@ impl Surface {
     #[must_use]
     pub fn accessibility(&self) -> Option<&AccessTree> {
         self.access.as_ref()
+    }
+
+    /// The instruments (MUI-056) of the document the frame on screen was
+    /// drawn from, and which of them were drawn as their text equivalent,
+    /// published with [`Self::accessibility`] and dropped with it: what
+    /// [`crate::access::AccessBridge::update_with`] says of them.
+    #[must_use]
+    pub fn instruments(&self) -> Option<&Instruments> {
+        self.instruments.as_ref()
     }
 
     /// An action of assistive technology on the node `key` of the tree on
@@ -900,6 +919,7 @@ impl Surface {
         self.history.reset();
         self.shown = None;
         self.access = None;
+        self.instruments = None;
         let size = self.size();
         self.pointer = self
             .pointer

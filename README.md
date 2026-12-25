@@ -43,14 +43,40 @@ window alone, named by its title, while the background is shown.
   column counts), header rows, column headers (sort direction), rows and
   cells, tiles (a list holding the selected tile, named with its label and
   detail), drawing areas (canvas, named with their name and described by
-  the host's text equivalent, MUI-055).
-- AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21) passes on
+  the host's text equivalent, MUI-055), instruments (MUI-056, below).
+- AccessKit's AT-SPI adapter (`accesskit_atspi_common` 0.21.2) passes on
   neither a tree row's expanded state nor its level, nor Expand and
   Collapse actions (only click, focus and scroll). The bridge keeps the
   AccessKit properties and also says the state ("expanded", "collapsed",
   for expandable rows) and "level n" in the row's description, in the
   host's language (`AccessLabels`, `Application::access_labels`); the
   name stays the row's cells.
+- Instruments (MUI-056, display only), named with their name, no action:
+  - gauges, meters, dials, tanks, thermometers, fills, analog indicators,
+    seven-segment displays and KPI tiles are AccessKit `Meter`s (AT-SPI
+    level bar), with the value as a number (the Value interface) and,
+    for the kinds drawn on a scale, its minimum and maximum (`min` and
+    `max`, or the contract's defaults); readouts without a scale give
+    their bounds only when the host sets both. A value that is not a
+    finite number gives no number: the host's `display` says it;
+  - LEDs, stack lights and bar graphs, which have no single value, are
+    `Image`s;
+  - an instrument the renderer drew as its text equivalent in a box
+    (`Targets::instrument_fallbacks`) is a `Group` saying that text only.
+- The AT-SPI adapter passes on an instrument's role, name, description
+  and number, but not its value text, nor a role description (one would
+  turn the role into "extended"). So the description says, in this
+  order and in the host's language (`AccessLabels`): the value text
+  (`display`, or the value as drawn with its unit, unless the host's
+  text holds it already), what the drawing shows by shape (an LED on or
+  off; each stack light tier by its label: on, off, blinking; each bar's
+  name and value; a KPI tile's difference from its target), the role of
+  the host's ranges the value is drawn in ("in the alarm range"), then
+  the host's text. Never a colour. The bridge works out no alarm: it says
+  where the scale draws the value; the host's text says what the host
+  derived. The surface keeps the instruments of the document drawn with
+  the frame and publishes them with its tree (`Surface::instruments`,
+  `AccessBridge::update_with`).
 - Bounds in window pixels; focus is the controller's focus as the
   presented frame drew it.
 - Actions (`Surface::access_action`): focus and scroll into view point at
