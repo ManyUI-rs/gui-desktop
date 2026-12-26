@@ -237,6 +237,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pen events reach the application within a frame on Wayland, without a
+  `poll_interval` (reported by Sketcher: with tablet events only, `pen`
+  was called in batches of hundreds of frames, up to 30 s late). winit
+  reads its socket but wakes its loop only for its own events, so tablet
+  events read alone waited for some other event. A reader thread now
+  blocks on the socket beside winit, as libwayland allows several
+  threads to, moves the pen's events to its queue, and the queue's waker
+  sends the event loop a user event; the events are still dispatched on
+  the main thread, and a document the application shows for them is
+  drawn in the same turn of the loop. The thread blocks in `poll` (no
+  busy loop, tablet or not), stops when the window closes, and ends on
+  the first error on the connection, which `run` returns as the new
+  `RunError::Pen` (pen events then wait for other events, as before).
+  New dependency: `rustix` (Apache-2.0 WITH LLVM-exception OR Apache-2.0
+  OR MIT, already in the graph through wayland-client), for `poll`.
 - The documentation builds with `RUSTDOCFLAGS="-D warnings"`: the `pen`
   module docs name its private items as code instead of linking them,
   and the `Surface::set_missing_glyphs` docs are wrapped like the rest.

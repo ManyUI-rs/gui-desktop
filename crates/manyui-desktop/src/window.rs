@@ -31,6 +31,7 @@
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use manyui_core::Labels;
@@ -158,6 +159,9 @@ pub enum RunError {
     Buffer(softbuffer::SoftBufferError),
     /// Presenting failed repeatedly.
     Present,
+    /// The pen's reader thread stopped on this error: pen events waited
+    /// for other events from then on. The window stayed open.
+    Pen(std::io::Error),
 }
 
 impl std::fmt::Display for RunError {
@@ -168,6 +172,7 @@ impl std::fmt::Display for RunError {
             Self::Window(error) => write!(f, "cannot create the window: {error}"),
             Self::Buffer(error) => write!(f, "cannot present to the window: {error}"),
             Self::Present => f.write_str("presenting to the window failed repeatedly"),
+            Self::Pen(error) => write!(f, "pen input stopped waking the window: {error}"),
         }
     }
 }
@@ -187,7 +192,7 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
     // Opened on the first copy only.
     #[cfg(feature = "clipboard")]
     surface.set_clipboard(Some(Box::new(crate::clipboard::SystemClipboard::new())));
-    let event_loop = EventLoop::<accesskit_winit::Event>::with_user_event()
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(RunError::EventLoop)?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -212,6 +217,22 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
         .run_app(&mut handler)
         .map_err(RunError::EventLoop)?;
     handler.error.map_or(Ok(()), Err)
+}
+
+/// What other threads wake the event loop for.
+#[derive(Debug)]
+enum UserEvent {
+    /// AccessKit's requests.
+    Access(accesskit_winit::Event),
+    /// Tablet events wait in the pen's queue: winit read them, or the
+    /// pen's reader thread did, and winit does not wake for them.
+    Pen,
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Access(event)
+    }
 }
 
 /// A window, its `softbuffer` surface and its AccessKit adapter.
@@ -264,7 +285,7 @@ impl PresentTarget for Shown {
 struct Handler<A> {
     app: A,
     bridge: AccessBridge,
-    proxy: EventLoopProxy<accesskit_winit::Event>,
+    proxy: EventLoopProxy<UserEvent>,
     options: WindowOptions,
     surface: Surface,
     window: Option<Shown>,
@@ -308,7 +329,16 @@ impl<A: Application> Handler<A> {
         self.surface
             .resize(size.width, size.height, window.scale_factor());
         window.set_visible(true);
-        self.pen = crate::pen::wayland::connect(event_loop, &*window)
+        // Called by the pen's reader thread; a lock, so that the call is
+        // Sync whatever the platform's proxy.
+        let proxy = Mutex::new(self.proxy.clone());
+        let wake = move || {
+            if let Ok(proxy) = proxy.lock() {
+                // Fails only once the event loop is gone.
+                let _ = proxy.send_event(UserEvent::Pen);
+            }
+        };
+        self.pen = crate::pen::wayland::connect(event_loop, &*window, Box::new(wake))
             .map(|source| PenInput::new(Box::new(source)));
         self.window = Some(Shown {
             window,
@@ -433,11 +463,19 @@ impl<A: Application> Handler<A> {
     }
 
     /// Give the application the pen events received, located over the
-    /// frame on screen.
+    /// frame on screen. A document it shows is drawn in the same turn of
+    /// the event loop when called for the reader thread's user event:
+    /// winit delivers redraws after user events.
     fn pump_pen(&mut self, event_loop: &ActiveEventLoop) {
         let Some(pen) = &mut self.pen else {
             return;
         };
+        if let Some(error) = pen.failure() {
+            // Pen events still come, though late: `run` reports it.
+            if self.error.is_none() {
+                self.error = Some(RunError::Pen(error));
+            }
+        }
         let events = pen.pump(&ShownAreas {
             targets: self.surface.shown_targets(),
             scale: self.surface.scale_factor().unwrap_or(1.0),
@@ -460,7 +498,7 @@ impl<A: Application> Handler<A> {
     }
 }
 
-impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
+impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             if let Err(error) = self.open(event_loop) {
@@ -562,7 +600,14 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let event = match event {
+            UserEvent::Access(event) => event,
+            UserEvent::Pen => {
+                self.pump_pen(event_loop);
+                return;
+            }
+        };
         match event.window_event {
             accesskit_winit::WindowEvent::InitialTreeRequested => self.publish(),
             accesskit_winit::WindowEvent::ActionRequested(request) => {
@@ -580,8 +625,8 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // winit read the socket: the tablet events it sorted into the pen's
-        // queue are waiting.
+        // Tablet events winit read with its own, should the reader thread
+        // not have moved them to the pen's queue yet.
         self.pump_pen(event_loop);
         let Some(interval) = self.app.poll_interval() else {
             event_loop.set_control_flow(ControlFlow::Wait);

@@ -1104,6 +1104,7 @@ dependencies = [
  "manyui-gate",
  "manyui-raster",
  "raw-window-handle",
+ "rustix 1.1.7",
  "softbuffer",
  "unicode-segmentation",
  "wayland-backend",

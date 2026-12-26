@@ -71,4 +71,10 @@ pub trait PenSource {
     /// Append the events received since the last call, in order, without
     /// blocking.
     fn read(&mut self, out: &mut Vec<RawPen>);
+
+    /// Why events stopped coming promptly, given once: the reader thread
+    /// ended on an error.
+    fn failure(&mut self) -> Option<std::io::Error> {
+        None
+    }
 }
