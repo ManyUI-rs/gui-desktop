@@ -1342,4 +1342,6 @@ mod collection_tests;
 #[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
+mod stroke_tests;
+#[cfg(test)]
 mod tests;
