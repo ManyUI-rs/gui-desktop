@@ -30,8 +30,9 @@
 
 use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, Widget};
 use manyui_raster::{
-    AccessTree, Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
-    MissingGlyphs, PixelRect, RasterKey, RasterOutcome, RasterPage, Scale, Target, Targets,
+    AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
+    GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
+    RasterPage, Scale, Target, Targets,
 };
 
 use crate::access::{AccessAction, Instruments, Locale};
@@ -428,7 +429,12 @@ impl Surface {
 
     /// Show `document`, a public screen: drawn at the next
     /// [`Self::draw`]. A new screen starts with the first enabled choice
-    /// focused; a new revision of the same screen keeps the focus by ID.
+    /// focused and opens at the top, its focus scrolled into view only once
+    /// a key moves it or acts on it (KG-01); a new revision of the same
+    /// screen keeps the focus by ID. When a revision makes the focused
+    /// choice unavailable or removes it, the focus goes to the first
+    /// enabled choice, which the person never chose: the first Enter or OK
+    /// only shows it, and the next one acts (KG-08d).
     ///
     /// # Errors
     ///
@@ -451,6 +457,13 @@ impl Surface {
     /// [`Self::show`] with the host's focused choice: `Some(id)` focuses
     /// that enabled choice, `None` no choice.
     ///
+    /// On the screen already shown, a focus on another choice than the one
+    /// before is taken as one the person did not move to
+    /// ([`FocusCause::Revision`], the safe default): the first Enter or OK
+    /// only shows it, and the next one, once a frame shows it, acts
+    /// (KG-08d). A host that moved its focus for the person's key says so
+    /// with [`Self::show_focused_by`].
+    ///
     /// # Errors
     ///
     /// [`ShowError::OnScreenOnly`] as [`Self::show`];
@@ -461,13 +474,34 @@ impl Surface {
         document: Document,
         focus: Option<&str>,
     ) -> Result<(), ShowError> {
+        self.show_focused_by(document, focus, FocusCause::Revision)
+    }
+
+    /// [`Self::show_focused`], with why the host's focus changed on the
+    /// screen already shown: [`FocusCause::Person`] when the host moved its
+    /// selection because of the person's key in this turn (an
+    /// [`Input::Key`] it handles itself, say), which Enter and OK then act
+    /// on once a frame shows it; [`FocusCause::Revision`] for anything
+    /// else, such as a new revision that made the selected choice
+    /// unavailable, which Enter or OK first only shows (KG-08d). On another
+    /// screen nothing moved, and the cause changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::show_focused`].
+    pub fn show_focused_by(
+        &mut self,
+        document: Document,
+        focus: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), ShowError> {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
         let document = self.with_footnote(document);
         self.new_screen(&document);
         let result = match &mut self.gate {
-            Some(gate) => gate.replace_document_focused(document, focus),
+            Some(gate) => gate.replace_document_focused_by(document, focus, cause),
             None => ControllerGate::new_focused(document, focus).map(|gate| {
                 self.gate = Some(gate);
             }),
@@ -503,10 +537,46 @@ impl Surface {
     }
 
     /// Whether an action would be accepted now: a frame is presented and
-    /// no key moved the focus since.
+    /// no key moved the focus since. Enter or OK on the list's cursor may
+    /// still only show it first ([`Self::can_act_on_choice`]).
     #[must_use]
     pub fn can_act(&self) -> bool {
         self.gate.as_ref().is_some_and(ControllerGate::can_act)
+    }
+
+    /// [`Self::can_act`], and the frame on screen drew the list's cursor
+    /// whole in view, where no revision moved it by itself since the
+    /// person last looked at it (KG-08a, KG-08d). Enter and OK through
+    /// [`Self::key`] and [`Self::button`] already follow this rule; an
+    /// application that acts on the focused choice itself, on a key of its
+    /// own ([`Input::Key`]), asks this first, and while it is false acts on
+    /// nothing and calls [`Self::reveal_focused_choice`] instead (KG-08c).
+    #[must_use]
+    pub fn can_act_on_choice(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| gate.can_act_on_choice())
+    }
+
+    /// Show the list's cursor without acting on it (KG-08c): the next frame
+    /// scrolls it whole into view and acknowledges a cursor a revision
+    /// moved, as a first Enter would. Returns whether anything changed:
+    /// `false` when no frame is on screen, a key was taken since, or the
+    /// cursor is already seen. Once the frame showing it is presented,
+    /// [`Self::can_act_on_choice`] is true and the application's next key
+    /// may act.
+    pub fn reveal_focused_choice(&mut self) -> bool {
+        let revealed = self
+            .gate
+            .as_mut()
+            .is_some_and(|gate| gate.reveal_focused_choice());
+        if revealed {
+            self.queued = None;
+            self.clicks.reset();
+            self.redraw = true;
+            self.refresh_entry();
+        }
+        revealed
     }
 
     /// How the frame on screen used the height, once one is presented.

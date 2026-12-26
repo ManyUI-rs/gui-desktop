@@ -44,6 +44,19 @@
 //! (`Widget::SecretEntry`, MUI-047) takes no key: nothing typed is ever
 //! drawn, spoken or given for it.
 //!
+//! # Show, then act (KG-01, KG-08a..d)
+//!
+//! A new screen opens at the top, whatever has the focus. Enter and OK act
+//! on the list's cursor only once the person has seen it: a first press
+//! on a cursor the frame on screen did not draw whole in view only scrolls
+//! it into view, and a first press on a cursor a new revision moved by
+//! itself (the choice it was on became unavailable) only confirms it;
+//! both give [`Input::Redraw`], and the next press, once a frame shows
+//! the cursor, acts. The arrows, Tab, the wheel and a click on a choice
+//! acknowledge it. A host that keeps the selection itself says why its
+//! focus changed ([`Surface::show_focused_by`], [`FocusCause`]), and one
+//! that acts on its own keys asks [`Surface::can_act_on_choice`] first.
+//!
 //! # Trees, tables and tiles
 //!
 //! `manyui-raster` draws them and its controller keeps their focus
@@ -82,6 +95,14 @@
 //! confirmation, chooses [`MissingGlyphs::Refuse`] (also
 //! [`Surface::set_missing_glyphs`] for one screen): the frame is refused,
 //! and the refusal names the script and the offset, never the text.
+//!
+//! A document whose base direction is right to left is laid out mirrored
+//! by `manyui-raster` (UT-20): texts end at the right edge, the buttons
+//! stand at the bottom left with OK leftmost, and the scroll bar is on the
+//! left; instruments stay physical. The window hard-codes no side: clicks
+//! are hit-tested against the frame's targets, the input method's area
+//! is the entry's box and assistive technology's bounds are the nodes',
+//! all from the same mirrored layout.
 //!
 //! # Assistive technology
 //!
@@ -141,7 +162,7 @@ pub use surface::{
 pub use theme::{contrast, text_on, Scheme, Theme};
 pub use window::{run, Application, Control, RunError, WindowOptions};
 
-pub use manyui_raster::MissingGlyphs;
+pub use manyui_raster::{FocusCause, MissingGlyphs};
 
 /// The documents and labels.
 pub use manyui_core;
