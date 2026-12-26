@@ -45,7 +45,8 @@ use winit::window::{ImePurpose, Window, WindowId};
 
 use crate::access::{AccessBridge, AccessLabels};
 use crate::keys::{decode, decode_text, KeyEvent};
-use crate::pen::{PenEvent, PenInput, Shown as ShownAreas};
+use crate::pen::{PenEvent, PenInput, PenOutput, Shown as ShownAreas};
+use crate::pointer::Pointer;
 use crate::surface::{
     DrawError, Input, PlatformError, PresentError, PresentTarget, Presented, Surface,
 };
@@ -104,7 +105,9 @@ pub trait Application {
 
     /// A pen event over a drawing area of the frame on screen (MUI-055):
     /// input, never an intent. The host may add to its strokes and show
-    /// the document again. By default nothing happens.
+    /// the document again. By default nothing happens. Outside every
+    /// drawing area the pen is the pointer: its taps reach
+    /// [`Application::input`] as the mouse's clicks do.
     fn pen(&mut self, surface: &mut Surface, event: PenEvent) -> Control {
         let _ = (surface, event);
         Control::Continue
@@ -408,11 +411,26 @@ impl<A: Application> Handler<A> {
     }
 
     fn input(&mut self, event_loop: &ActiveEventLoop, input: Input) {
-        let control = match input {
+        let control = self.answer(input);
+        self.after(event_loop, control);
+    }
+
+    /// The application's answer to `input`; it is not asked about
+    /// [`Input::Ignored`].
+    fn answer(&mut self, input: Input) -> Control {
+        match input {
             Input::Ignored => Control::Continue,
             input => self.app.input(&mut self.surface, input),
-        };
-        self.after(event_loop, control);
+        }
+    }
+
+    /// A pointer event, the mouse's or a pen's outside every drawing area
+    /// (MUI-055): the same hover, the same targets of the frame on screen
+    /// and the same gate for both. The application's answer.
+    fn pointer(&mut self, event: Pointer) -> Control {
+        let now = self.now_ms();
+        let input = event.apply(&mut self.surface, now);
+        self.answer(input)
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
@@ -471,9 +489,11 @@ impl<A: Application> Handler<A> {
     }
 
     /// Give the application the pen events received, located over the
-    /// frame on screen. A document it shows is drawn in the same turn of
-    /// the event loop when called for the reader thread's user event:
-    /// winit delivers redraws after user events.
+    /// frame on screen, and the surface the pointer's, as the mouse's, in
+    /// the order the tablet sent them. A document the application shows
+    /// is drawn in the same turn of the event loop when called for the
+    /// reader thread's user event: winit delivers redraws after user
+    /// events.
     fn pump_pen(&mut self, event_loop: &ActiveEventLoop) {
         let Some(pen) = &mut self.pen else {
             return;
@@ -484,16 +504,19 @@ impl<A: Application> Handler<A> {
                 self.error = Some(RunError::Pen(error));
             }
         }
-        let events = pen.pump(&ShownAreas {
+        let outputs = pen.pump(&ShownAreas {
             targets: self.surface.shown_targets(),
             scale: self.surface.scale_factor().unwrap_or(1.0),
         });
-        if events.is_empty() {
+        if outputs.is_empty() {
             return;
         }
         let mut control = Control::Continue;
-        for event in events {
-            control = self.app.pen(&mut self.surface, event);
+        for output in outputs {
+            control = match output {
+                PenOutput::Pen(event) => self.app.pen(&mut self.surface, event),
+                PenOutput::Pointer(event) => self.pointer(event),
+            };
             if control == Control::Quit {
                 break;
             }
@@ -582,18 +605,25 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                 });
                 self.input(event_loop, input);
             }
+            // Hover only: the application is not asked.
             WindowEvent::CursorMoved { position, .. } => {
-                self.surface.pointer_moved(position.x, position.y);
+                self.pointer(Pointer::Moved {
+                    x: position.x,
+                    y: position.y,
+                });
             }
-            WindowEvent::CursorLeft { .. } => self.surface.pointer_left(),
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer(Pointer::Left);
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
             } => {
-                let now = self.now_ms();
-                let input = self.surface.button(state == ElementState::Pressed, now);
-                self.input(event_loop, input);
+                let control = self.pointer(Pointer::Button {
+                    pressed: state == ElementState::Pressed,
+                });
+                self.after(event_loop, control);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let input = match delta {

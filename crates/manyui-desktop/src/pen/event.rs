@@ -106,6 +106,14 @@ pub struct PenPosition {
 /// `ProximityOut`, always in that order. Rotation, slider and wheel are
 /// not reported.
 ///
+/// Outside every drawing area the pen is the window's pointer instead:
+/// tip down and up are the primary button's press and release and its
+/// motion the hover, through the same targets and gate as the mouse, and
+/// leaving proximity clears the hover. Where the tip goes down decides
+/// until it comes up: a stroke begun over an area never clicks, even
+/// where it leaves the area, and a press begun outside never gives pen
+/// events, even over an area.
+///
 /// In every variant, `tool` and `tablet` name the device, and `at` is the
 /// tool's position in the frame.
 #[allow(missing_docs)]

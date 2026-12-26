@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Pen input headless: frames assembled, located over the frame on
-//! screen, and well formed for the host; the reader thread wakes the
-//! window for events it reads, stops when asked and ends on an error.
+//! screen, and well formed for the host; outside every drawing area the
+//! pointer's, as the mouse's; the reader thread wakes the window for
+//! events it reads, stops when asked and ends on an error.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -13,15 +14,16 @@ use std::task::{Context, Waker};
 use std::thread;
 use std::time::Duration;
 
-use manyui_core::{Document, Widget};
-use manyui_raster::PixelRect;
+use manyui_core::{Choice, Document, Select, Widget};
+use manyui_raster::{PixelRect, Target};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 
 use super::watch::{self, Watch};
 use super::wayland::Watcher;
 use super::*;
-use crate::surface::{PlatformError, PresentTarget, Surface};
+use crate::pointer::Pointer;
+use crate::surface::{Input, PlatformError, PresentTarget, Surface};
 use crate::theme::Theme;
 
 const PEN: ToolId = ToolId(2);
@@ -38,6 +40,10 @@ impl Locate for Square {
             area: (x / 100.0, y / 50.0),
         })
     }
+
+    fn surface(&self, x: f64, y: f64) -> (f64, f64) {
+        (x, y)
+    }
 }
 
 fn at(x: f64, y: f64) -> PenPosition {
@@ -52,14 +58,39 @@ fn frame(time_ms: u32) -> RawPen {
     tool(ToolEvent::Frame { time_ms })
 }
 
-/// Feed `raws` and return what the host gets.
-fn feed(assembler: &mut Assembler, raws: Vec<RawPen>) -> Vec<PenEvent> {
+/// Feed `raws` and return the pen and pointer events, in order.
+fn feed_all(assembler: &mut Assembler, raws: Vec<RawPen>) -> Vec<PenOutput> {
     let mut out = Vec::new();
     for raw in raws {
         assembler.feed(raw, &Square, &mut out);
     }
     out
 }
+
+/// Feed `raws` and return what the host gets.
+fn feed(assembler: &mut Assembler, raws: Vec<RawPen>) -> Vec<PenEvent> {
+    feed_all(assembler, raws)
+        .into_iter()
+        .filter_map(|output| match output {
+            PenOutput::Pen(event) => Some(event),
+            PenOutput::Pointer(_) => None,
+        })
+        .collect()
+}
+
+/// Feed `raws` and return what the pointer gets.
+fn pointed(assembler: &mut Assembler, raws: Vec<RawPen>) -> Vec<Pointer> {
+    feed_all(assembler, raws)
+        .into_iter()
+        .filter_map(|output| match output {
+            PenOutput::Pointer(event) => Some(event),
+            PenOutput::Pen(_) => None,
+        })
+        .collect()
+}
+
+const PRESS: Pointer = Pointer::Button { pressed: true };
+const RELEASE: Pointer = Pointer::Button { pressed: false };
 
 fn arrive(assembler: &mut Assembler, x: f64, y: f64) -> Vec<PenEvent> {
     feed(
@@ -249,12 +280,12 @@ fn leaving_and_entering_the_area_close_and_open_the_stroke() {
             },
         ]
     );
-    // Outside, nothing.
-    let out = feed(
+    // Outside, nothing: the stroke is not the pointer's.
+    let out = feed_all(
         &mut assembler,
         vec![tool(ToolEvent::Motion { x: 160.0, y: 10.0 }), frame(4)],
     );
-    assert!(out.is_empty());
+    assert!(out.is_empty(), "{out:?}");
     // Back in, still down.
     let out = feed(
         &mut assembler,
@@ -333,9 +364,9 @@ fn a_tap_within_one_frame_goes_down_and_up() {
 }
 
 #[test]
-fn events_outside_the_area_or_another_surface_are_dropped() {
+fn outside_the_area_the_tool_is_the_pointer_and_elsewhere_nothing() {
     let mut assembler = Assembler::new();
-    let outside = feed(
+    let outside = feed_all(
         &mut assembler,
         vec![
             tool(ToolEvent::ProximityIn {
@@ -355,9 +386,19 @@ fn events_outside_the_area_or_another_surface_are_dropped() {
             frame(3),
         ],
     );
-    assert!(outside.is_empty(), "{outside:?}");
+    // No pen event, the barrel button unmapped: the pointer's hover,
+    // press, release and leave.
+    assert_eq!(
+        outside,
+        [
+            PenOutput::Pointer(Pointer::Moved { x: 200.0, y: 10.0 }),
+            PenOutput::Pointer(PRESS),
+            PenOutput::Pointer(RELEASE),
+            PenOutput::Pointer(Pointer::Left),
+        ]
+    );
     // Over another surface of the client, at a position inside the area.
-    let elsewhere = feed(
+    let elsewhere = feed_all(
         &mut assembler,
         vec![
             tool(ToolEvent::ProximityIn {
@@ -370,6 +411,187 @@ fn events_outside_the_area_or_another_surface_are_dropped() {
         ],
     );
     assert!(elsewhere.is_empty(), "{elsewhere:?}");
+}
+
+#[test]
+fn a_tap_outside_within_one_frame_presses_and_releases() {
+    let mut assembler = Assembler::new();
+    let out = pointed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x: 120.0, y: 60.0 }),
+            tool(ToolEvent::Down),
+            tool(ToolEvent::Up),
+            frame(1),
+        ],
+    );
+    assert_eq!(out, [Pointer::Moved { x: 120.0, y: 60.0 }, PRESS, RELEASE]);
+}
+
+#[test]
+fn a_stroke_that_leaves_the_area_never_reaches_the_pointer() {
+    let mut assembler = Assembler::new();
+    arrive(&mut assembler, 10.0, 10.0);
+    feed(&mut assembler, vec![tool(ToolEvent::Down), frame(2)]);
+    // Out with the tip down, then up out there: the stroke closed for
+    // the host, and nothing for the pointer.
+    let out = pointed(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::Motion { x: 150.0, y: 10.0 }),
+            frame(3),
+            tool(ToolEvent::Motion { x: 160.0, y: 20.0 }),
+            frame(4),
+            tool(ToolEvent::Up),
+            frame(5),
+        ],
+    );
+    assert!(out.is_empty(), "{out:?}");
+    // Up, the tool is the pointer again.
+    let out = feed_all(
+        &mut assembler,
+        vec![tool(ToolEvent::Motion { x: 170.0, y: 20.0 }), frame(6)],
+    );
+    assert_eq!(
+        out,
+        [PenOutput::Pointer(Pointer::Moved { x: 170.0, y: 20.0 })]
+    );
+}
+
+#[test]
+fn a_press_outside_stays_the_pointers_over_the_area() {
+    let mut assembler = Assembler::new();
+    let out = feed_all(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x: 150.0, y: 10.0 }),
+            frame(1),
+            tool(ToolEvent::Down),
+            frame(2),
+            // Into the area, still down.
+            tool(ToolEvent::Motion { x: 10.0, y: 10.0 }),
+            tool(ToolEvent::Pressure(100)),
+            frame(3),
+            tool(ToolEvent::Up),
+            frame(4),
+        ],
+    );
+    assert_eq!(
+        out,
+        [
+            PenOutput::Pointer(Pointer::Moved { x: 150.0, y: 10.0 }),
+            PenOutput::Pointer(PRESS),
+            PenOutput::Pointer(Pointer::Moved { x: 10.0, y: 10.0 }),
+            PenOutput::Pointer(RELEASE),
+        ]
+    );
+    // Up over the area: it leaves the pointer for the area.
+    let out = feed_all(
+        &mut assembler,
+        vec![tool(ToolEvent::Motion { x: 20.0, y: 10.0 }), frame(5)],
+    );
+    assert_eq!(
+        out,
+        [
+            PenOutput::Pointer(Pointer::Left),
+            PenOutput::Pen(PenEvent::ProximityIn {
+                tool: PEN,
+                tablet: TABLET,
+                at: at(20.0, 10.0)
+            }),
+            PenOutput::Pen(PenEvent::Motion {
+                tool: PEN,
+                at: at(20.0, 10.0)
+            }),
+            PenOutput::Pen(PenEvent::Frame {
+                tool: PEN,
+                time_ms: 5
+            }),
+        ]
+    );
+}
+
+#[test]
+fn leaving_proximity_clears_the_hover_and_a_press_hits_nothing() {
+    let mut assembler = Assembler::new();
+    let hover = vec![
+        tool(ToolEvent::ProximityIn {
+            tablet: TABLET,
+            ours: true,
+        }),
+        tool(ToolEvent::Motion { x: 150.0, y: 10.0 }),
+        frame(1),
+    ];
+    assert_eq!(
+        pointed(&mut assembler, hover.clone()),
+        [Pointer::Moved { x: 150.0, y: 10.0 }]
+    );
+    let out = pointed(
+        &mut assembler,
+        vec![tool(ToolEvent::ProximityOut), frame(2)],
+    );
+    assert_eq!(out, [Pointer::Left]);
+    // Out while pressed: the pointer leaves first, so that the release
+    // acts on nothing.
+    pointed(&mut assembler, hover);
+    pointed(&mut assembler, vec![tool(ToolEvent::Down), frame(3)]);
+    let out = pointed(
+        &mut assembler,
+        vec![tool(ToolEvent::ProximityOut), frame(4)],
+    );
+    assert_eq!(out, [Pointer::Left, RELEASE]);
+    // From the area to outside: the host's proximity closes, then the
+    // pointer hovers.
+    arrive(&mut assembler, 10.0, 10.0);
+    let out = feed_all(
+        &mut assembler,
+        vec![tool(ToolEvent::Motion { x: 150.0, y: 10.0 }), frame(5)],
+    );
+    assert_eq!(
+        out,
+        [
+            PenOutput::Pen(PenEvent::ProximityOut { tool: PEN }),
+            PenOutput::Pen(PenEvent::Frame {
+                tool: PEN,
+                time_ms: 5
+            }),
+            PenOutput::Pointer(Pointer::Moved { x: 150.0, y: 10.0 }),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_removed_while_pressed_leaves_then_releases() {
+    let mut assembler = Assembler::new();
+    feed_all(
+        &mut assembler,
+        vec![
+            tool(ToolEvent::ProximityIn {
+                tablet: TABLET,
+                ours: true,
+            }),
+            tool(ToolEvent::Motion { x: 150.0, y: 10.0 }),
+            tool(ToolEvent::Down),
+            frame(1),
+        ],
+    );
+    let out = feed_all(&mut assembler, vec![RawPen::ToolRemoved { tool: PEN }]);
+    assert_eq!(
+        out,
+        [
+            PenOutput::Pointer(Pointer::Left),
+            PenOutput::Pointer(RELEASE),
+            PenOutput::Pen(PenEvent::ToolRemoved { tool: PEN }),
+        ]
+    );
 }
 
 #[test]
@@ -432,7 +654,33 @@ fn any_sequence_gives_well_formed_events() {
         }
         raws.push(RawPen::ToolRemoved { tool: PEN });
         let (mut inside, mut down, mut open) = (false, false, false);
-        for event in feed(&mut assembler, raws) {
+        // The pointer's: never while the host sees the tool, and each
+        // press released.
+        let (mut hover, mut pressed) = (false, false);
+        for output in feed_all(&mut assembler, raws) {
+            let event = match output {
+                PenOutput::Pointer(event) => {
+                    assert!(!inside && !down && !open, "{event:?}");
+                    match event {
+                        Pointer::Moved { .. } => hover = true,
+                        Pointer::Left => {
+                            assert!(hover);
+                            hover = false;
+                        }
+                        Pointer::Button { pressed: true } => {
+                            assert!(hover && !pressed);
+                            pressed = true;
+                        }
+                        Pointer::Button { pressed: false } => {
+                            assert!(pressed);
+                            pressed = false;
+                        }
+                    }
+                    continue;
+                }
+                PenOutput::Pen(event) => event,
+            };
+            assert!(!hover && !pressed, "{event:?}");
             match event {
                 PenEvent::ProximityIn { at, .. } => {
                     assert!(!inside);
@@ -577,6 +825,314 @@ fn a_document_shown_for_a_pen_frame_asks_for_a_redraw() {
     // winit for a redraw in the same turn of its loop.
     surface.show(pad_document()).unwrap();
     assert!(surface.needs_redraw());
+}
+
+/// Choices `a`, `b` and `c`, then a drawing area, and OK.
+fn choices_and_pad() -> Document {
+    let choice = |id: &str| {
+        Widget::Choice(Choice {
+            id: id.into(),
+            label: format!("Choice {id}"),
+            enabled: true,
+        })
+    };
+    Document::new(
+        "s".into(),
+        "Pen".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![
+                choice("a"),
+                choice("b"),
+                choice("c"),
+                Widget::Drawing {
+                    id: "pad".into(),
+                    name: "Test area".into(),
+                    text: "No stroke".into(),
+                    strokes: Vec::new(),
+                },
+            ],
+        },
+    )
+    .unwrap()
+    .with_ok()
+}
+
+/// A HiDPI window, 2 physical pixels per logical pixel, showing
+/// [`choices_and_pad`], drawn and presented when `presented`.
+fn pen_surface(presented: bool) -> Surface {
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
+    surface.resize(1600, 1200, 2.0);
+    surface.show(choices_and_pad()).unwrap();
+    if presented {
+        present(&mut surface);
+    }
+    surface
+}
+
+fn present(surface: &mut Surface) {
+    surface.draw(&manyui_core::Labels::english()).unwrap();
+    surface.present(&mut Screen).unwrap();
+}
+
+/// The centre of `target` on screen, in logical pixels, as the tablet
+/// reports positions.
+fn logical_centre(surface: &Surface, target: Target) -> (f64, f64) {
+    let rect = surface.shown_targets().unwrap().rect(target).unwrap();
+    (
+        f64::from(rect.x + rect.width / 2) / 2.0,
+        f64::from(rect.y + rect.height / 2) / 2.0,
+    )
+}
+
+/// The centre of the drawing area's visible part, in logical pixels.
+fn pad_centre(surface: &Surface) -> (f64, f64) {
+    let visible = surface.shown_targets().unwrap().drawings()[0].visible;
+    (
+        f64::from(visible.x + visible.width / 2) / 2.0,
+        f64::from(visible.y + visible.height / 2) / 2.0,
+    )
+}
+
+/// What the window does with one turn's tablet events (`pump_pen`):
+/// pen events for the host, and the pointer's to the surface through the
+/// mouse's path (`Handler::pointer`, [`Pointer::apply`]). The host's pen
+/// events and every input other than [`Input::Ignored`].
+fn deliver(
+    assembler: &mut Assembler,
+    surface: &mut Surface,
+    raws: Vec<RawPen>,
+    now_ms: u64,
+) -> (Vec<PenEvent>, Vec<Input>) {
+    let mut outputs = Vec::new();
+    let shown = Shown {
+        targets: surface.shown_targets(),
+        scale: surface.scale_factor().unwrap_or(1.0),
+    };
+    for raw in raws {
+        assembler.feed(raw, &shown, &mut outputs);
+    }
+    let (mut pen, mut inputs) = (Vec::new(), Vec::new());
+    for output in outputs {
+        match output {
+            PenOutput::Pen(event) => pen.push(event),
+            PenOutput::Pointer(event) => match event.apply(surface, now_ms) {
+                Input::Ignored => {}
+                input => inputs.push(input),
+            },
+        }
+    }
+    (pen, inputs)
+}
+
+fn hover_at((x, y): (f64, f64), time_ms: u32) -> Vec<RawPen> {
+    vec![
+        tool(ToolEvent::ProximityIn {
+            tablet: TABLET,
+            ours: true,
+        }),
+        tool(ToolEvent::Motion { x, y }),
+        frame(time_ms),
+    ]
+}
+
+fn select(choice: &str) -> Input {
+    Input::Select(Select {
+        screen_id: "s".into(),
+        choice_id: choice.into(),
+    })
+}
+
+#[test]
+fn a_tap_outside_every_area_clicks_a_choice_as_the_mouse_does() {
+    let mut pen = pen_surface(true);
+    let mut mouse = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let (x, y) = logical_centre(&pen, Target::Row(2));
+    let (events, inputs) = deliver(&mut assembler, &mut pen, hover_at((x, y), 1), 0);
+    assert!(events.is_empty() && inputs.is_empty());
+    // The pen hovers the row where the mouse would, in physical pixels.
+    mouse.pointer_moved(x * 2.0, y * 2.0);
+    assert_eq!(pen.pointed(), Some(Target::Row(2)));
+    assert_eq!(pen.pointed(), mouse.pointed());
+    // Two taps, each tip down and up in frames of their own, a frame
+    // presented after each, as the window draws after each turn.
+    let mut taps = Vec::new();
+    let mut clicks = Vec::new();
+    for (down, up) in [(1000_u64, 1050), (1200, 1250)] {
+        for (event, now, pressed) in [(ToolEvent::Down, down, true), (ToolEvent::Up, up, false)] {
+            let raws = vec![tool(event), frame(now as u32)];
+            let (events, inputs) = deliver(&mut assembler, &mut pen, raws, now);
+            assert!(events.is_empty(), "{events:?}");
+            taps.extend(inputs);
+            let click = mouse.button(pressed, now);
+            if click != Input::Ignored {
+                clicks.push(click);
+            }
+            present(&mut pen);
+            present(&mut mouse);
+        }
+    }
+    assert_eq!(taps, clicks);
+    assert_eq!(taps.last(), Some(&select("c")));
+}
+
+#[test]
+fn a_tap_on_a_button_acts_as_a_click() {
+    let mut surface = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let ok = logical_centre(&surface, Target::Ok);
+    deliver(&mut assembler, &mut surface, hover_at(ok, 1), 0);
+    let down = vec![tool(ToolEvent::Down), frame(2)];
+    let (_, pressed) = deliver(&mut assembler, &mut surface, down, 10);
+    assert_eq!(pressed, [Input::Redraw]);
+    present(&mut surface);
+    let up = vec![tool(ToolEvent::Up), frame(3)];
+    let (_, released) = deliver(&mut assembler, &mut surface, up, 20);
+    assert_eq!(released, [select("a")]);
+}
+
+#[test]
+fn a_tap_over_a_drawing_area_gives_pen_events_and_no_click() {
+    let mut surface = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let centre = pad_centre(&surface);
+    let mut events = Vec::new();
+    let mut inputs = Vec::new();
+    for (raws, now) in [
+        (hover_at(centre, 1), 0),
+        (vec![tool(ToolEvent::Down), frame(2)], 10),
+        (vec![tool(ToolEvent::Up), frame(3)], 20),
+    ] {
+        let (pen, input) = deliver(&mut assembler, &mut surface, raws, now);
+        events.extend(pen);
+        inputs.extend(input);
+    }
+    assert!(inputs.is_empty(), "{inputs:?}");
+    assert_eq!(surface.pointed(), None);
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            PenEvent::Frame { .. } => None,
+            PenEvent::ProximityIn { .. } => Some("in"),
+            PenEvent::Motion { .. } => Some("motion"),
+            PenEvent::TipDown { .. } => Some("down"),
+            PenEvent::TipUp { .. } => Some("up"),
+            _ => Some("other"),
+        })
+        .collect();
+    assert_eq!(kinds, ["in", "motion", "down", "up"]);
+    // Located in physical pixels, as the pointer would be.
+    match &events[0] {
+        PenEvent::ProximityIn { at, .. } => {
+            assert_eq!(at.widget, "pad");
+            assert_eq!(at.surface, (centre.0 * 2.0, centre.1 * 2.0));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_stroke_begun_in_the_area_that_ends_on_a_button_never_clicks() {
+    let mut surface = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let ok = logical_centre(&surface, Target::Ok);
+    let mut inputs = Vec::new();
+    for (raws, now) in [
+        (hover_at(pad_centre(&surface), 1), 0),
+        (vec![tool(ToolEvent::Down), frame(2)], 10),
+        // Out of the area onto OK, tip down, and up there.
+        (
+            vec![tool(ToolEvent::Motion { x: ok.0, y: ok.1 }), frame(3)],
+            20,
+        ),
+        (vec![tool(ToolEvent::Up), frame(4)], 30),
+    ] {
+        let (_, input) = deliver(&mut assembler, &mut surface, raws, now);
+        inputs.extend(input);
+        // The pointer was never told: nothing under it.
+        assert_eq!(surface.pointed(), None);
+    }
+    assert!(inputs.is_empty(), "{inputs:?}");
+    // Up, the pen is the pointer again: it hovers OK.
+    let (_, input) = deliver(
+        &mut assembler,
+        &mut surface,
+        vec![tool(ToolEvent::Distance(10)), frame(5)],
+        40,
+    );
+    assert!(input.is_empty());
+    assert_eq!(surface.pointed(), Some(Target::Ok));
+}
+
+#[test]
+fn a_press_begun_outside_gives_no_pen_event_over_the_area() {
+    let mut surface = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let row = logical_centre(&surface, Target::Row(0));
+    let (x, y) = pad_centre(&surface);
+    let mut events = Vec::new();
+    for (raws, now) in [
+        (hover_at(row, 1), 0),
+        (vec![tool(ToolEvent::Down), frame(2)], 10),
+        (vec![tool(ToolEvent::Motion { x, y }), frame(3)], 20),
+        (vec![tool(ToolEvent::Up), frame(4)], 30),
+    ] {
+        let (pen, _) = deliver(&mut assembler, &mut surface, raws, now);
+        events.extend(pen);
+    }
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn proximity_out_clears_the_hover() {
+    let mut surface = pen_surface(true);
+    let mut assembler = Assembler::new();
+    let row = logical_centre(&surface, Target::Row(1));
+    deliver(&mut assembler, &mut surface, hover_at(row, 1), 0);
+    assert_eq!(surface.pointed(), Some(Target::Row(1)));
+    deliver(
+        &mut assembler,
+        &mut surface,
+        vec![tool(ToolEvent::ProximityOut), frame(2)],
+        10,
+    );
+    assert_eq!(surface.pointed(), None);
+}
+
+#[test]
+fn a_tap_before_the_frame_is_presented_does_not_act() {
+    let mut surface = pen_surface(false);
+    // Drawn, not presented: no target and no area on screen.
+    surface.draw(&manyui_core::Labels::english()).unwrap();
+    assert!(surface.shown_targets().is_none());
+    let mut assembler = Assembler::new();
+    let mut events = Vec::new();
+    let mut inputs = Vec::new();
+    for (raws, now) in [
+        (hover_at((400.0, 40.0), 1), 0),
+        (vec![tool(ToolEvent::Down), frame(2)], 10),
+        (vec![tool(ToolEvent::Up), frame(3)], 20),
+        (vec![tool(ToolEvent::Down), frame(4)], 30),
+        (vec![tool(ToolEvent::Up), frame(5)], 40),
+    ] {
+        let (pen, input) = deliver(&mut assembler, &mut surface, raws, now);
+        events.extend(pen);
+        inputs.extend(input);
+    }
+    assert!(events.is_empty(), "{events:?}");
+    assert!(inputs.is_empty(), "{inputs:?}");
+    // Presented, the same pen hovers what the frame shows.
+    surface.present(&mut Screen).unwrap();
+    let row = logical_centre(&surface, Target::Row(0));
+    deliver(
+        &mut assembler,
+        &mut surface,
+        vec![tool(ToolEvent::Motion { x: row.0, y: row.1 }), frame(6)],
+        50,
+    );
+    assert_eq!(surface.pointed(), Some(Target::Row(0)));
 }
 
 struct Failing(Option<io::Error>);

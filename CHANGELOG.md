@@ -309,6 +309,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A pen can click again outside drawing areas (MUI-055; reported by the
+  owner, through Sketcher, on KWin/Wayland with a Wacom One). Once the
+  window binds `tablet-v2`, the compositor delivers the tool through it
+  only and no longer emulates the pointer, and pen events outside every
+  drawing area were dropped: a pen could not press a button, a choice, a
+  tree row or a tile. Outside every drawing area, tip down, tip up and
+  motion are now the pointer's press, release and hover, as GTK and Qt
+  treat a tablet tool outside a canvas: positions are converted to
+  physical pixels with the window's scale factor, and the window gives
+  them to the surface through the mouse's own path (the same targets of
+  the frame on screen, the same gate, MUI-022, and the same show-then-act
+  rules), on the event loop's thread. Over a drawing area pen events stay
+  `PenEvent`s. Where the tip goes down decides until it comes up: a
+  stroke begun over an area never clicks, even where it leaves the area
+  (it is closed and reopened for the host at the area's edge, as
+  before), and a press begun outside never gives pen events, even over
+  an area. Leaving proximity clears the hover, the pointer leaving before
+  a release cut short, so that it acts on nothing. Barrel buttons are not
+  mapped.
 - Pen events reach the application within a frame on Wayland, without a
   `poll_interval` (reported by Sketcher: with tablet events only, `pen`
   was called in batches of hundreds of frames, up to 30 s late). winit
