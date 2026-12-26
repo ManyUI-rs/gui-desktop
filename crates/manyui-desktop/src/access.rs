@@ -19,7 +19,15 @@
 //! frame not presented.
 //!
 //! Only public documents reach the tree: a masked field says it is masked
-//! and how many characters it holds, never its content.
+//! and how many characters it holds, never its content, and takes no
+//! action (MUI-047).
+//!
+//! A text entry (MUI-048 §5) is an editable `TextInput`, invalid while the
+//! host gives it an error (kept in its description): a collapsed
+//! `SetTextSelection` moves its caret ([`AccessAction::SetCaret`]) and
+//! `ReplaceSelectedText` inserts at its caret ([`AccessAction::Insert`]),
+//! both through the gate as keys are. `SetValue` is refused: the host owns
+//! the value.
 //!
 //! Instruments (MUI-056) are mapped with what the document drawn says of
 //! them ([`Instruments`]): see [`instrument`].
@@ -31,8 +39,8 @@
 use std::collections::{HashMap, HashSet};
 
 use accesskit::{
-    Action, ActionRequest, Node, NodeId, Rect, Role as AkRole, SortDirection, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Invalid, Node, NodeId, Rect, Role as AkRole, SortDirection,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use manyui_raster::{AccessNode, AccessTree, Role};
 
@@ -46,7 +54,7 @@ pub use text::Locale;
 const WINDOW: &str = "window";
 
 /// What assistive technology asked of a node, in the terms of the surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccessAction {
     /// Focus it, as a pointer press does.
     Focus,
@@ -60,6 +68,13 @@ pub enum AccessAction {
     /// Bring it into view: it takes the focus, which the controller scrolls
     /// into view.
     ScrollIntoView,
+    /// Put a text entry's caret here, in Unicode scalar values into its
+    /// value: a collapsed text selection (MUI-048 §5), as a press at that
+    /// place does (`CaretMove::To`, bound to the revision shown).
+    SetCaret(u32),
+    /// Insert this text at a text entry's caret: a replacement of the
+    /// empty selection a caret is (MUI-048 §5), as typing it does.
+    Insert(String),
 }
 
 /// The words the bridge adds to what the document says, in the host's
@@ -153,6 +168,10 @@ pub struct AccessBridge {
     keys: HashMap<NodeId, String>,
     /// The text runs of the last tree given: no action is taken on them.
     runs: HashSet<NodeId>,
+    /// Each enabled text entry of the last tree given: its text run and
+    /// its value (public, MUI-048), to read a caret set by assistive
+    /// technology.
+    entries: HashMap<NodeId, (NodeId, String)>,
     next: u64,
 }
 
@@ -167,6 +186,7 @@ impl AccessBridge {
             ids: HashMap::new(),
             keys: HashMap::new(),
             runs: HashSet::new(),
+            entries: HashMap::new(),
             next: 0,
         }
     }
@@ -212,6 +232,7 @@ impl AccessBridge {
         let root = self.id(WINDOW);
         if nodes.is_empty() {
             self.runs.clear();
+            self.entries.clear();
             self.keep(&[WINDOW]);
             let mut window = Node::new(AkRole::Window);
             window.set_label(self.title.clone());
@@ -238,6 +259,7 @@ impl AccessBridge {
         let mut update = Vec::with_capacity(nodes.len());
         let mut keys: Vec<String> = nodes.iter().map(|node| node.key.clone()).collect();
         let mut runs = Vec::new();
+        let mut entries = HashMap::new();
         for (index, node) in nodes.iter().enumerate() {
             let mut out = map_node(node, instruments, &self.labels);
             if let Some(size) = set_sizes[index] {
@@ -261,6 +283,9 @@ impl AccessBridge {
                 if let Some(caret) = node.caret {
                     out.set_text_selection(text::caret(run, value, caret));
                 }
+                if editable(node) {
+                    entries.insert(ids[index], (run, value.to_owned()));
+                }
                 children.push(run);
                 runs.push((run, run_node));
                 keys.push(key);
@@ -280,6 +305,7 @@ impl AccessBridge {
             update.push((ids[index], out));
         }
         self.runs = runs.iter().map(|(id, _)| *id).collect();
+        self.entries = entries;
         update.extend(runs);
         let focus = tree
             .and_then(AccessTree::focus)
@@ -296,7 +322,12 @@ impl AccessBridge {
     }
 
     /// The node key and action of `request`, when it is one the surface
-    /// handles, on a node of the last tree given.
+    /// handles, on a node of the last tree given. On an enabled text entry
+    /// (MUI-048 §5): a collapsed `SetTextSelection` in its text run, as
+    /// [`AccessAction::SetCaret`] (a selection that is not collapsed is
+    /// refused: an entry has none), and `ReplaceSelectedText` with its
+    /// text, as [`AccessAction::Insert`]. `SetValue` is refused: the host
+    /// owns the value.
     #[must_use]
     pub fn request(&self, request: &ActionRequest) -> Option<(&str, AccessAction)> {
         if request.target_tree != TreeId::ROOT {
@@ -308,6 +339,8 @@ impl AccessBridge {
             Action::Expand => AccessAction::Expand,
             Action::Collapse => AccessAction::Collapse,
             Action::ScrollIntoView => AccessAction::ScrollIntoView,
+            Action::SetTextSelection => self.caret_request(request)?,
+            Action::ReplaceSelectedText => self.insert_request(request)?,
             _ => return None,
         };
         if self.runs.contains(&request.target_node) {
@@ -315,6 +348,32 @@ impl AccessBridge {
         }
         let key = self.keys.get(&request.target_node)?;
         Some((key.as_str(), action))
+    }
+
+    /// A collapsed text selection in the text run of the entry `request`
+    /// targets, as the caret it puts there.
+    fn caret_request(&self, request: &ActionRequest) -> Option<AccessAction> {
+        let (run, value) = self.entries.get(&request.target_node)?;
+        let Some(ActionData::SetTextSelection(selection)) = &request.data else {
+            return None;
+        };
+        if selection.anchor != selection.focus || selection.focus.node != *run {
+            return None;
+        }
+        let caret = text::caret_at(value, selection.focus.character_index);
+        Some(AccessAction::SetCaret(caret))
+    }
+
+    /// The text that `request` puts in place of the entry's empty
+    /// selection, its caret.
+    fn insert_request(&self, request: &ActionRequest) -> Option<AccessAction> {
+        if !self.entries.contains_key(&request.target_node) {
+            return None;
+        }
+        match &request.data {
+            Some(ActionData::Value(text)) => Some(AccessAction::Insert(String::from(&**text))),
+            _ => None,
+        }
     }
 
     /// The ID of `key`, given once for as long as the key stays in the
@@ -437,9 +496,18 @@ fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &Acces
         out.set_disabled();
     }
     if node.role == Role::TextInput {
-        // This window does not edit entries yet: it sends no
-        // RasterKey::Edit.
-        out.set_read_only();
+        if editable(node) {
+            // MUI-048 §5: the caret and inserts; never SetValue, the host
+            // owns the value.
+            out.add_action(Action::SetTextSelection);
+            out.add_action(Action::ReplaceSelectedText);
+        } else {
+            out.set_read_only();
+        }
+        if node.description.is_some() {
+            // The host's error, also in the description.
+            out.set_invalid(Invalid::True);
+        }
     }
     if let Some(checked) = node.checked {
         out.set_toggled(Toggled::from(checked));
@@ -531,6 +599,12 @@ fn map_instrument(
     }
     set_bounds(&mut out, node);
     out
+}
+
+/// Whether `node` is a text entry the person can edit: enabled, and a
+/// target of the frame drawn. A masked field never is (MUI-047).
+fn editable(node: &AccessNode) -> bool {
+    node.role == Role::TextInput && !node.disabled && node.actions.focus
 }
 
 fn set_bounds(out: &mut Node, node: &AccessNode) {

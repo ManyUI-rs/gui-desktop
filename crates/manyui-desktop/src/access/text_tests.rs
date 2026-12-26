@@ -5,12 +5,15 @@
 //! (MUI-057, UT-34), headless, and what AccessKit's own consumer, which
 //! its AT-SPI adapter reads, makes of them.
 
-use accesskit::{Action, ActionRequest, Node, NodeId, Role as AkRole, TextDirection, TreeId};
+use accesskit::{
+    Action, ActionData, ActionRequest, Invalid, Node, NodeId, Role as AkRole, TextDirection,
+    TextPosition, TextSelection, TreeId,
+};
 use accesskit_consumer::{NodeRef, Tree};
 use manyui_core::{Choice, Direction, Document, Labels, SecretRepeat, Widget};
 use manyui_raster::PixelRect;
 
-use super::{AccessBridge, Locale};
+use super::{AccessAction, AccessBridge, Locale};
 use crate::{PlatformError, PresentTarget, Presented, Surface, Theme};
 
 /// A screen that accepts every buffer.
@@ -149,7 +152,7 @@ fn a_screen_without_a_language_sets_none_and_is_left_to_right() {
 }
 
 #[test]
-fn a_text_entry_is_a_read_only_text_input_with_its_text_run() {
+fn a_text_entry_is_an_editable_text_input_with_its_text_run() {
     let value = "דוח.pdf";
     let surface = presented(screen(
         Some("he"),
@@ -159,8 +162,12 @@ fn a_text_entry_is_a_read_only_text_input_with_its_text_run() {
     let (bridge, update) = update(&surface);
     let entry = node(&update, id(&bridge, "widget:name"));
     assert_eq!(entry.role(), AkRole::TextInput);
-    // This window does not edit entries yet (no RasterKey::Edit).
-    assert!(entry.is_read_only());
+    // MUI-048 §5: editable, by its caret and inserts, never its value.
+    assert!(!entry.is_read_only());
+    assert!(entry.supports_action(Action::SetTextSelection));
+    assert!(entry.supports_action(Action::ReplaceSelectedText));
+    assert!(!entry.supports_action(Action::SetValue));
+    assert_eq!(entry.invalid(), None);
     assert_eq!(entry.label(), Some("שם הקובץ"));
     assert_eq!(entry.value(), Some(value));
     assert!(entry.supports_action(Action::Focus));
@@ -346,4 +353,111 @@ fn the_locale_is_that_of_the_document_presented() {
     assert!(surface.draw(&Labels::english()).is_err());
     assert_eq!(surface.present(&mut Screen), Ok(Presented::Background));
     assert_eq!(surface.locale(), None);
+}
+
+/// A request of `action` on the node `target`, with `data`.
+fn asked(action: Action, target: NodeId, data: Option<ActionData>) -> ActionRequest {
+    ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: target,
+        data,
+    }
+}
+
+/// A text selection from character `anchor` to `focus` of `run`.
+fn selection(run: NodeId, anchor: usize, focus: usize) -> Option<ActionData> {
+    let at = |character_index| TextPosition {
+        node: run,
+        character_index,
+    };
+    Some(ActionData::SetTextSelection(TextSelection {
+        anchor: at(anchor),
+        focus: at(focus),
+    }))
+}
+
+#[test]
+fn assistive_technology_sets_the_caret_and_inserts_but_never_the_value() {
+    // An e with a combining acute, then x: two characters, three scalars.
+    let surface = presented(screen(None, None, vec![entry("e", "Entry", "e\u{301}x")]));
+    let (bridge, update) = update(&surface);
+    let entry = id(&bridge, "widget:e");
+    let (run, _) = run(&update, &bridge, "widget:e");
+    let collapsed = |index| selection(run, index, index);
+    // A collapsed selection is the caret, in scalar values.
+    for (index, scalars) in [(0, 0), (1, 2), (2, 3), (9, 3)] {
+        let request = asked(Action::SetTextSelection, entry, collapsed(index));
+        assert_eq!(
+            bridge.request(&request),
+            Some(("widget:e", AccessAction::SetCaret(scalars)))
+        );
+    }
+    // An entry has no selection, and the selection is in its run.
+    let range = asked(Action::SetTextSelection, entry, selection(run, 0, 2));
+    assert_eq!(bridge.request(&range), None);
+    let elsewhere = asked(Action::SetTextSelection, entry, selection(entry, 1, 1));
+    assert_eq!(bridge.request(&elsewhere), None);
+    let text = Some(ActionData::Value("ab".into()));
+    let insert = asked(Action::ReplaceSelectedText, entry, text.clone());
+    assert_eq!(
+        bridge.request(&insert),
+        Some(("widget:e", AccessAction::Insert("ab".into())))
+    );
+    // The host owns the value: never set whole, nor on the text run.
+    let set = asked(Action::SetValue, entry, text.clone());
+    assert_eq!(bridge.request(&set), None);
+    let on_run = asked(Action::ReplaceSelectedText, run, text);
+    assert_eq!(bridge.request(&on_run), None);
+}
+
+#[test]
+fn a_disabled_entry_is_read_only_and_an_error_makes_an_entry_invalid() {
+    let mut disabled = entry("off", "Domain", "lan");
+    if let Widget::TextEntry { enabled, .. } = &mut disabled {
+        *enabled = false;
+    }
+    let mut wrong = entry("host", "Host", "a b");
+    if let Widget::TextEntry { error, .. } = &mut wrong {
+        *error = Some("No spaces".into());
+    }
+    let surface = presented(screen(None, None, vec![disabled, wrong]));
+    let (bridge, update) = update(&surface);
+    let off = node(&update, id(&bridge, "widget:off"));
+    assert!(off.is_read_only());
+    assert!(!off.supports_action(Action::ReplaceSelectedText));
+    let request = asked(
+        Action::ReplaceSelectedText,
+        id(&bridge, "widget:off"),
+        Some(ActionData::Value("x".into())),
+    );
+    assert_eq!(bridge.request(&request), None);
+    let host = node(&update, id(&bridge, "widget:host"));
+    assert_eq!(host.invalid(), Some(Invalid::True));
+    assert_eq!(host.description(), Some("No spaces"));
+}
+
+#[test]
+fn a_masked_field_takes_no_edit_of_assistive_technology() {
+    let secret = Widget::SecretEntry {
+        id: "pass".into(),
+        label: "Passphrase".into(),
+        repeat: None,
+        length: 4,
+        cursor: false,
+    };
+    let surface = presented(screen(None, None, vec![secret]));
+    let (bridge, update) = update(&surface);
+    let pass = id(&bridge, "widget:pass");
+    let node = node(&update, pass);
+    // Only the count: never a character (MUI-047).
+    assert_eq!(node.value(), Some("masked field, 4 characters"));
+    for action in [Action::ReplaceSelectedText, Action::SetTextSelection] {
+        assert!(!node.supports_action(action));
+    }
+    let data = Some(ActionData::Value("x".into()));
+    let insert = asked(Action::ReplaceSelectedText, pass, data);
+    assert_eq!(bridge.request(&insert), None);
+    let caret = asked(Action::SetTextSelection, pass, selection(pass, 0, 0));
+    assert_eq!(bridge.request(&caret), None);
 }

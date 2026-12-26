@@ -105,6 +105,7 @@ pub(super) fn frame(surface: &mut Surface, target: &mut Memory) -> Presented {
 pub(super) fn key(key: Key) -> KeyEvent {
     KeyEvent {
         key: Some(key),
+        text: None,
         pressed: true,
         repeat: false,
         synthetic: false,

@@ -16,17 +16,28 @@
 //! presented (MUI-022, MUI-052, MUI-053). On a desktop, `Ok` means the
 //! buffer was committed to the compositor: the closest point a client can
 //! observe.
+//!
+//! # Text entries (MUI-048)
+//!
+//! The host owns each entry's value: the surface never keeps or draws one
+//! of its own, and what the person types reaches the application as
+//! [`Input::Entry`], a relative edit checked against the document shown,
+//! which the application applies to its value before showing the next
+//! revision of the screen. Which entry has the focus is the controller's,
+//! read from the state keys act on (see `entry_state`), so that text
+//! typed right after Tab goes to the entry Tab reached, as in the text
+//! console, even before the frame showing it is presented.
 
-use manyui_core::{Document, ItemIntent, Labels, Select, Widget};
+use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, Widget};
 use manyui_raster::{
     AccessTree, Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
-    MissingGlyphs, PixelRect, RasterKey, RasterOutcome, Scale, Target, Targets,
+    MissingGlyphs, PixelRect, RasterKey, RasterOutcome, RasterPage, Scale, Target, Targets,
 };
 
 use crate::access::{AccessAction, Instruments, Locale};
 use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
-use crate::keys::{Key, KeyEvent, KeyFilter};
+use crate::keys::{EntryKey, Key, KeyEvent, KeyFilter};
 use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
@@ -155,13 +166,25 @@ pub enum Input {
     Intent(ItemIntent),
     /// OK on a screen without choices (MUI-052): the application's Enter.
     Confirm,
+    /// An edit of a text entry (MUI-048), already checked against the
+    /// document shown: text typed, committed by an input method or
+    /// pasted, Backspace, Delete, a caret move, or a press in the entry's
+    /// box. The application checks it again against its own document
+    /// (`Document::check_entry_intent`), applies it to its own value
+    /// (`TextEdit::apply`) and answers every edit, accepted, clipped or
+    /// refused, with exactly one new revision of the screen
+    /// ([`Surface::show`]): edits typed meanwhile compose on that answer,
+    /// and Enter waits for it ([`Surface::release_held`]). Never a
+    /// masked field's (`Widget::SecretEntry` takes no key, MUI-047).
+    Entry(EntryIntent),
     /// Escape, or the Back button: leave the screen.
     Cancel,
     /// Control+C or Control+Q.
     Interrupt,
-    /// A key the controller does not take: Left, Right, Backspace or a
-    /// letter outside a tree, table or tiles that uses it (see
-    /// [`Surface::key`]). The application's.
+    /// A key the controller does not take: Left, Right, Backspace, Delete,
+    /// Control+V or a letter outside a text entry, and outside a tree,
+    /// table or tiles that uses it (see [`Surface::key`]). The
+    /// application's.
     Key(Key),
     /// Refused by the gate: no frame matching the state is on screen yet,
     /// or the focus moved since the frame presented. Nothing changed.
@@ -206,6 +229,11 @@ pub struct Surface {
     footnote: Option<String>,
     clipboard: Option<Box<dyn Clipboard>>,
     missing_glyphs: MissingGlyphs,
+    /// The widget ID of the focused text entry of the state keys act on.
+    entry: Option<String>,
+    /// A key held while edits were in flight would now be given
+    /// ([`Self::release_held`]).
+    releases: bool,
 }
 
 impl std::fmt::Debug for Surface {
@@ -257,6 +285,8 @@ impl Surface {
             footnote: None,
             clipboard: None,
             missing_glyphs,
+            entry: None,
+            releases: false,
         })
     }
 
@@ -338,8 +368,9 @@ impl Surface {
         Ok(())
     }
 
-    /// The clipboard [`Self::copy_text`] writes to: [`run`](crate::run)
-    /// sets the system's (feature `clipboard`); `None` for none.
+    /// The clipboard [`Self::copy_text`] writes to, and Control+V in a
+    /// text entry reads from: [`run`](crate::run) sets the system's
+    /// (feature `clipboard`); `None` for none.
     pub fn set_clipboard(&mut self, clipboard: Option<Box<dyn Clipboard>>) {
         self.clipboard = clipboard;
     }
@@ -629,7 +660,11 @@ impl Surface {
             return Ok(Presented::Again);
         };
         match gate.presented(token) {
-            Ok(()) => Ok(Presented::Frame),
+            Ok(()) => {
+                // The gate's controller is now the one this frame drew.
+                self.refresh_entry();
+                Ok(Presented::Frame)
+            }
             Err(error) => {
                 self.redraw = true;
                 Err(PresentError::Gate(error))
@@ -675,8 +710,14 @@ impl Surface {
     /// focused, as Enter does; otherwise it points at it first and presses
     /// once a presented frame shows it focused ([`Self::run_queued`]).
     /// Expand and collapse go through the row's expander the same way, and
-    /// only when the row is not already in that state. Anything else, a
-    /// node without a target, or one not in the tree on screen, is
+    /// only when the row is not already in that state.
+    ///
+    /// On a text entry (MUI-048 §5), setting the caret is a press at that
+    /// place ([`Input::Entry`] with `Caret(To(n))`, bound to the revision
+    /// shown), and an insert is typing that text: at once when the entry
+    /// has the focus, else once a presented frame shows it focused, as a
+    /// click. Its value is never set whole: the host owns it. Anything
+    /// else, a node without a target, or one not in the tree on screen, is
     /// [`Input::Ignored`].
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
         self.queued = None;
@@ -688,7 +729,7 @@ impl Surface {
             return Input::Ignored;
         };
         let focused = node.focused;
-        let press = match action {
+        let press = match &action {
             AccessAction::Focus | AccessAction::ScrollIntoView => {
                 return if node.actions.focus {
                     self.handle(RasterKey::Point(target))
@@ -709,6 +750,33 @@ impl Surface {
                 }
             }
             AccessAction::Click => return Input::Ignored,
+            AccessAction::SetCaret(caret) => {
+                return match target {
+                    Target::Entry { entry, .. } if node.actions.focus => {
+                        let caret = *caret;
+                        self.handle(RasterKey::Point(Target::Entry { entry, caret }))
+                    }
+                    _ => Input::Ignored,
+                };
+            }
+            AccessAction::Insert(text) => {
+                let editable = matches!(target, Target::Entry { .. }) && node.actions.focus;
+                if !editable || text.is_empty() {
+                    return Input::Ignored;
+                }
+                // Into the entry keys act on only: never another one.
+                let widget = key.strip_prefix("widget:");
+                if widget.is_some() && widget == self.entry.as_deref() {
+                    let insert = TextEdit::Insert(text.clone());
+                    return self.handle(RasterKey::Edit(insert));
+                }
+                let input = self.handle(RasterKey::Point(target));
+                if !matches!(input, Input::Refused(_) | Input::Ignored) {
+                    let insert = AccessAction::Insert(text.clone());
+                    self.queued = Some((key.to_owned(), insert));
+                }
+                return input;
+            }
         };
         if focused {
             return self.handle(RasterKey::Press(press));
@@ -765,12 +833,35 @@ impl Surface {
     /// composition and repeats of keys that are not navigation keys are
     /// ignored (MUI-022).
     ///
+    /// While a text entry has the focus ([`Self::focused_entry`], MUI-048
+    /// §4), the text the key typed ([`KeyEvent::text`], any script) is
+    /// inserted, Backspace and Delete delete, Left, Right, Home and End
+    /// move the caret by grapheme cluster, and Control+V pastes the
+    /// clipboard's text: each gives [`Input::Entry`], and repeats while
+    /// held. A letter there is never [`Input::Key`]. Enter is the screen's
+    /// Enter, Escape is Back, Tab and Shift+Tab move the focus, and
+    /// Control+C and Control+Q interrupt, as elsewhere.
+    ///
     /// While a tree, table or tiles has the focus, it also takes the keys
     /// it uses, as in the text console: Left and Right in a tree, a table
     /// or tiles; `s` and `S` in a table (sort, and reverse); Backspace on
     /// tiles (zoom out). Elsewhere these keys are [`Input::Key`].
     pub fn key(&mut self, event: KeyEvent) -> Input {
-        let Some(key) = self.keys.accept(event) else {
+        let edit = if self.entry.is_some() {
+            self.keys.accept_edit(&event)
+        } else {
+            None
+        };
+        if let Some(edit) = edit {
+            self.queued = None;
+            self.clicks.reset();
+            return match edit {
+                EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
+                EntryKey::Paste => self.paste(),
+                EntryKey::Nothing => Input::Ignored,
+            };
+        }
+        let Some(key) = self.keys.accept(&event) else {
             return Input::Ignored;
         };
         self.queued = None;
@@ -799,6 +890,79 @@ impl Surface {
     /// ignored meanwhile.
     pub fn set_composing(&mut self, composing: bool) {
         self.keys.set_composing(composing);
+    }
+
+    /// Text an input method committed (`winit`'s `Ime::Commit`, MUI-048
+    /// §4): one insert into the focused text entry, through the gate, as
+    /// [`Input::Entry`]. What it composed before is never an edit: only
+    /// committed text is. [`Input::Ignored`] without a focused entry: the
+    /// window allows an input method only while one has the focus, and
+    /// committed text is never the application's.
+    pub fn commit(&mut self, text: &str) -> Input {
+        self.keys.set_composing(false);
+        if self.entry.is_none() || text.is_empty() {
+            return Input::Ignored;
+        }
+        self.queued = None;
+        self.clicks.reset();
+        self.handle(RasterKey::Edit(TextEdit::Insert(text.to_owned())))
+    }
+
+    /// The widget ID of the focused text entry (MUI-048), in the state
+    /// keys act on, or `None`. While it names one, [`Self::key`] turns the
+    /// text typed and the edit keys into edits of it, [`Self::commit`]
+    /// takes an input method's text, and the window allows an input
+    /// method (`Window::set_ime_allowed`); otherwise keys mean what they
+    /// mean on any screen.
+    #[must_use]
+    pub fn focused_entry(&self) -> Option<&str> {
+        self.entry.as_deref()
+    }
+
+    /// The box of the focused text entry in the frame on screen, in
+    /// physical pixels of the window: where the window puts an input
+    /// method's candidates (`Window::set_ime_cursor_area`). `None` without
+    /// a focused entry, or when the frame on screen draws no box for it
+    /// (scrolled out of view, or drawn as text in a narrow column).
+    #[must_use]
+    pub fn focused_entry_rect(&self) -> Option<PixelRect> {
+        let id = self.entry.as_deref()?;
+        let node = self.access.as_ref()?.get(&format!("widget:{id}"))?;
+        self.shown.as_ref()?.rect(node.target?)
+    }
+
+    /// The key held while edits were in flight (MUI-048 §4: Enter, or a
+    /// press or Backspace that would act), once the host has answered
+    /// every edit with a new revision: it acts now, on the value the
+    /// person sees. Call after each present that gave
+    /// [`Presented::Frame`], before the next key, as [`Self::run_queued`];
+    /// [`run`](crate::run) does. [`Input::Ignored`] when no key is held,
+    /// or while an edit is still unanswered. A key typed before it is
+    /// released drops it.
+    pub fn release_held(&mut self) -> Input {
+        if !self.releases {
+            return Input::Ignored;
+        }
+        self.handle(RasterKey::ReleaseHeld)
+    }
+
+    /// Control+V in the focused text entry: the clipboard's text as one
+    /// insert (MUI-048 §4), whose line breaks the controller turns into
+    /// spaces and whose other controls it removes; longer than
+    /// `MAX_INSERT_BYTES` then, it is refused, never cut. Only into a
+    /// text entry, whose value is public (MUI-018): a document holding one
+    /// is never a private view (MUI-048 §3, `EntryInPrivateView`), and
+    /// this surface shows none (a slot is refused, MUI-050). The
+    /// clipboard is read on this key only.
+    fn paste(&mut self) -> Input {
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return Input::Ignored;
+        };
+        let text = match clipboard.text() {
+            Ok(text) if !text.is_empty() => text,
+            _ => return Input::Ignored,
+        };
+        self.handle(RasterKey::Edit(TextEdit::Insert(text)))
     }
 
     /// The pointer moved to (`x`, `y`), in physical pixels of the window.
@@ -866,7 +1030,7 @@ impl Surface {
                 _ => Input::Ignored,
             };
         };
-        match gate.handle(key) {
+        let input = match gate.handle(key) {
             Ok(outcome) => match outcome {
                 RasterOutcome::Cancel => Input::Cancel,
                 RasterOutcome::Interrupt => Input::Interrupt,
@@ -886,13 +1050,33 @@ impl Surface {
                     self.redraw = true;
                     Input::Intent(intent)
                 }
+                RasterOutcome::Entry(intent) => {
+                    self.redraw = true;
+                    Input::Entry(intent)
+                }
                 _ => {
                     self.redraw = true;
                     Input::Redraw
                 }
             },
-            Err(error) => Input::Refused(error),
-        }
+            Err(error) => return Input::Refused(error),
+        };
+        self.refresh_entry();
+        input
+    }
+
+    /// Read again what the state keys act on says of text entries
+    /// ([`entry_state`]): after every change of the gate's controller (a
+    /// key taken, a document shown, a frame presented).
+    fn refresh_entry(&mut self) {
+        let state = self
+            .gate
+            .as_mut()
+            .filter(|gate| gate.document().has_entry())
+            .and_then(entry_state)
+            .unwrap_or_default();
+        self.entry = state.focused;
+        self.releases = state.releases;
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -926,6 +1110,7 @@ impl Surface {
     fn after_show(&mut self) {
         self.pending = None;
         self.redraw = true;
+        self.refresh_entry();
     }
 
     /// A new canvas for the window's size, theme and product: nothing of
@@ -954,6 +1139,42 @@ impl Surface {
         self.blank = true;
         self.invalidate();
     }
+}
+
+/// What the state keys act on says of the text entries (MUI-048).
+#[derive(Debug, Default)]
+struct EntryState {
+    /// The widget ID of the focused text entry.
+    focused: Option<String>,
+    /// A key held while edits were in flight would now be given.
+    releases: bool,
+}
+
+/// The focused text entry of the state keys act on, and whether a held
+/// key would now be released, read on a copy of the gate's controller.
+///
+/// The gate never lends its controller, but each draw gets a copy
+/// (`ControllerGate::draw`): a draw whose closure returns an error leaves
+/// no pending frame, advances nothing and changes nothing (manyui-gate
+/// `d615274`), so the copy can be read. It follows the document, as the
+/// next key would make the gate's controller do, and gives a held key only
+/// once every edit is answered (`RasterController::release`); then the
+/// same release through the gate gives that key. The renderer's own
+/// switch for text input is `RasterController::focused_entry`.
+fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
+    let mut state = None;
+    let _ = gate.draw(|draft| -> Result<(RasterPage, ()), ()> {
+        let document = draft.document();
+        let controller = draft.controller();
+        let held = controller.held_key().is_some();
+        let _ = controller.release(document);
+        state = Some(EntryState {
+            focused: controller.focused_entry().map(str::to_owned),
+            releases: held && controller.held_key().is_none(),
+        });
+        Err(())
+    });
+    state
 }
 
 fn from_gate(error: GateError) -> ShowError {
@@ -994,5 +1215,7 @@ fn has_slot(document: &Document) -> bool {
 mod access_tests;
 #[cfg(test)]
 mod collection_tests;
+#[cfg(test)]
+mod entry_tests;
 #[cfg(test)]
 mod tests;
