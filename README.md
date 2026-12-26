@@ -19,7 +19,7 @@ tables and tiles, and assistive technology through AccessKit.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`main` `95d1919`,
+- **Whole frames or nothing.** `manyui-raster` (`main` `e50a7a8`,
   MUI-057) draws public text in both directions, shaped, with
   Noto Sans Arabic and Hebrew beside Noto Sans, each field as its own
   bidirectional isolate, and control characters as visible escapes; a
