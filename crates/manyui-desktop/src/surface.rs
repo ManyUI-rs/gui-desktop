@@ -1156,11 +1156,12 @@ struct EntryState {
 /// The gate never lends its controller, but each draw gets a copy
 /// (`ControllerGate::draw`): a draw whose closure returns an error leaves
 /// no pending frame, advances nothing and changes nothing (manyui-gate
-/// `d615274`), so the copy can be read. It follows the document, as the
-/// next key would make the gate's controller do, and gives a held key only
-/// once every edit is answered (`RasterController::release`); then the
-/// same release through the gate gives that key. The renderer's own
-/// switch for text input is `RasterController::focused_entry`.
+/// `d615274`, unchanged at `410082d`), so the copy can be read. It
+/// follows the document, as the next key would make the gate's controller
+/// do, and gives a held key only once every edit is answered
+/// (`RasterController::release`); then the same release through the gate
+/// gives that key. The renderer's own switch for text input is
+/// `RasterController::focused_entry`.
 fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
     let mut state = None;
     let _ = gate.draw(|draft| -> Result<(RasterPage, ()), ()> {

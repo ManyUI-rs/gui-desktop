@@ -548,7 +548,7 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
             // TODO(MUI-048 §4 "Input methods", §5 "Desktop"): draw the
             // text being composed at the caret, underlined, with its
             // cursor converted from bytes to scalar values, once
-            // manyui-raster takes it as a draw-time parameter; 93ccd4f
+            // manyui-raster takes it as a draw-time parameter; 95d1919
             // does not ("not drawn in this version"). Until then only the
             // input method's own window shows it, and it never reaches
             // the document or an intent.
