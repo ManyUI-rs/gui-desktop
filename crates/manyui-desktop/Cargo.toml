@@ -38,6 +38,10 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 wayland-client = { version = "0.31.15", default-features = false, features = ["system", "dlopen"] }
 wayland-backend = { version = "0.3.17", default-features = false, features = ["client_system", "dlopen"] }
 wayland-protocols = { version = "0.32.13", default-features = false, features = ["client"] }
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: `poll` for the pen's
+# reader thread, which blocks on winit's Wayland socket (already in the
+# graph through wayland-client).
+rustix = { version = "1.1.7", default-features = false, features = ["std", "event"] }
 # MIT OR Apache-2.0 OR Zlib: winit's display and window handles, to find
 # its wl_display and wl_surface.
 raw-window-handle = "0.6.2"

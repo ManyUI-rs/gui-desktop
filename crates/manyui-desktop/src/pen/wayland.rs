@@ -8,18 +8,34 @@
 //! under the tool, so the protocol must be bound on the connection that
 //! made the window. `winit` does not lend its connection, but its display
 //! handle holds the `wl_display`: [`connect`] makes a guest
-//! `wayland-backend` on it, with an event queue of its own. `winit` keeps
-//! reading the socket; libwayland sorts the events read into each queue,
-//! and [`WaylandPen::read`] dispatches this one's without blocking (the
-//! window calls it before waiting for events).
+//! `wayland-backend` on it, with an event queue of its own. libwayland
+//! sorts the events read from the socket into each queue, and
+//! [`WaylandPen::read`] dispatches this one's without blocking.
+//!
+//! `winit` reads the socket, but wakes its loop only for events of its own
+//! queue: when the only traffic is tablet events, it reads them and goes
+//! back to sleep, and they wait for some other event. So a reader thread
+//! ([`Watcher`]) blocks on the socket too, as libwayland allows several
+//! threads to (`prepare_read`, `poll`, `read`): whichever thread reads,
+//! the thread moves the pen's events from libwayland's queue to the pen
+//! queue, which calls its waker, and the waker sends the window's event
+//! loop a user event. Dispatching stays on the main thread. The waker is
+//! armed by each dispatch and fires once until the next: a burst of
+//! events wakes the loop once.
 //!
 //! The guest must not outlive `winit`'s connection: the window drops it
-//! when the event loop exits (`ApplicationHandler::exiting`).
+//! when the event loop exits (`ApplicationHandler::exiting`), which stops
+//! the thread and waits for it first.
 
 use std::collections::HashMap;
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::task::{Context, Poll, Waker};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use wayland_backend::client::{Backend, ObjectId};
+use rustix::event::{PollFd, PollFlags};
+use rustix::io::Errno;
+use wayland_backend::client::{Backend, ObjectId, WaylandError};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{
@@ -38,22 +54,32 @@ use wayland_protocols::wp::tablet::zv2::client::{
 
 use super::event::{Capabilities, TabletId, TabletInfo, ToolId, ToolInfo, ToolKind};
 use super::raw::{PenSource, RawPen, ToolEvent};
+use super::watch::{self, Socket, Watch};
 
 /// `tablet-v2` bound on the window's connection.
 pub(crate) struct WaylandPen {
     queue: EventQueue<State>,
     state: State,
+    /// Called when events reach `queue`, armed by each dispatch.
+    waker: Waker,
+    /// The reader thread; `None` once stopped.
+    watcher: Option<Watcher>,
+    /// Why the reader thread could not start, until reported.
+    failure: Option<io::Error>,
     connection: Connection,
     manager: ZwpTabletManagerV2,
     seats: Vec<ZwpTabletSeatV2>,
 }
 
 /// Bind `tablet-v2` on the connection of `display`, for events over
-/// `window`. `None` on X11, or when the compositor lacks the protocol or
-/// no seat: there is then no pen input.
+/// `window`, and start the reader thread, which calls `wake` (from its
+/// own thread) when tablet events wait for [`PenSource::read`]. `None` on
+/// X11, or when the compositor lacks the protocol or no seat: there is
+/// then no pen input, and no thread.
 pub(crate) fn connect(
     display: &impl HasDisplayHandle,
     window: &impl HasWindowHandle,
+    wake: Box<dyn Fn() + Send + Sync>,
 ) -> Option<WaylandPen> {
     let RawDisplayHandle::Wayland(display) = display.display_handle().ok()?.as_raw() else {
         return None;
@@ -100,26 +126,61 @@ pub(crate) fn connect(
     };
     // The tablets and tools already there.
     queue.roundtrip(&mut state).ok()?;
-    Some(WaylandPen {
+    let waker = watch::waker(wake);
+    let (watcher, failure) = match Watcher::start(&connection, waker.clone()) {
+        Ok(watcher) => (Some(watcher), None),
+        // Pen events then wait for winit's next wake-up, as before.
+        Err(error) => (None, Some(error)),
+    };
+    let mut pen = WaylandPen {
         queue,
         state,
+        waker,
+        watcher,
+        failure,
         connection,
         manager,
         seats,
-    })
+    };
+    // Armed before any tablet event is read; the events of the
+    // roundtrip wait in `state` for the first read.
+    pen.dispatch();
+    Some(pen)
+}
+
+impl WaylandPen {
+    /// Dispatch the events in the queue, then arm the waker for the next
+    /// ones. A failure means the connection is lost, which winit reports
+    /// itself, and the reader thread too.
+    fn dispatch(&mut self) {
+        let mut context = Context::from_waker(&self.waker);
+        match self
+            .queue
+            .poll_dispatch_pending(&mut context, &mut self.state)
+        {
+            Poll::Ready(Ok(never)) => match never {},
+            Poll::Ready(Err(_)) | Poll::Pending => {}
+        }
+    }
 }
 
 impl PenSource for WaylandPen {
     fn read(&mut self, out: &mut Vec<RawPen>) {
-        // Events winit's reads put in this queue; a failure means the
-        // connection is lost, which winit reports itself.
-        let _ = self.queue.dispatch_pending(&mut self.state);
+        self.dispatch();
         out.append(&mut self.state.events);
+    }
+
+    fn failure(&mut self) -> Option<io::Error> {
+        self.failure
+            .take()
+            .or_else(|| self.watcher.as_ref()?.failure())
     }
 }
 
 impl Drop for WaylandPen {
     fn drop(&mut self) {
+        // The thread reads the connection: it ends first.
+        self.watcher = None;
         for (_, tool) in self.state.tools.drain() {
             tool.proxy.destroy();
         }
@@ -131,6 +192,99 @@ impl Drop for WaylandPen {
         }
         self.manager.destroy();
         let _ = self.connection.flush();
+    }
+}
+
+/// The reader thread on a connection, and how to stop it.
+pub(crate) struct Watcher {
+    watch: Watch,
+    /// Closed to stop the thread: its end then reads end of file.
+    stop: Option<UnixStream>,
+}
+
+impl Watcher {
+    /// Start reading `connection` on a thread. `waker` is woken if the
+    /// thread ends on an error; the queues it fills wake their own.
+    ///
+    /// # Errors
+    ///
+    /// The thread cannot be started.
+    pub(crate) fn start(connection: &Connection, waker: Waker) -> io::Result<Self> {
+        let (stop, stopped) = UnixStream::pair()?;
+        let reader = Reader {
+            connection: connection.clone(),
+            stop: stopped,
+        };
+        Ok(Self {
+            watch: Watch::spawn(reader, waker)?,
+            stop: Some(stop),
+        })
+    }
+
+    /// The error the thread ended on, given once.
+    pub(crate) fn failure(&self) -> Option<io::Error> {
+        self.watch.failure()
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop = None;
+        self.watch.join();
+    }
+}
+
+/// The reader thread's side of the connection.
+struct Reader {
+    connection: Connection,
+    stop: UnixStream,
+}
+
+impl Socket for Reader {
+    fn read(&mut self) -> io::Result<bool> {
+        let Some(guard) = self.connection.prepare_read() else {
+            // Another thread read events that wait in libwayland's queue
+            // for this connection: moved to their queues, they wake them.
+            self.connection
+                .backend()
+                .dispatch_inner_queue()
+                .map_err(into_io)?;
+            return Ok(true);
+        };
+        // The read is prepared before polling, as libwayland requires of
+        // every reading thread; dropping the guard cancels it.
+        let stopped = {
+            let mut fds = [
+                PollFd::from_borrowed_fd(guard.connection_fd(), PollFlags::IN | PollFlags::ERR),
+                PollFd::new(&self.stop, PollFlags::IN),
+            ];
+            loop {
+                match rustix::event::poll(&mut fds, None) {
+                    Ok(_) => break,
+                    Err(Errno::INTR) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            !fds[1].revents().is_empty()
+        };
+        if stopped {
+            return Ok(false);
+        }
+        // Whichever thread reads, libwayland sorts the events into each
+        // queue's, and the read moves this connection's to their queues.
+        match guard.read() {
+            Ok(_) => Ok(true),
+            // Nothing to read after all.
+            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+            Err(error) => Err(into_io(error)),
+        }
+    }
+}
+
+fn into_io(error: WaylandError) -> io::Error {
+    match error {
+        WaylandError::Io(error) => error,
+        error => io::Error::other(error.to_string()),
     }
 }
 

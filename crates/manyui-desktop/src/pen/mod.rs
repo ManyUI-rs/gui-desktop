@@ -9,6 +9,10 @@
 //! own surfaces, so a second connection would never get any. On X11, or
 //! on a compositor without the protocol, there is no pen input.
 //!
+//! The compositor's tablet events wake the window's event loop through a
+//! reader thread (`watch`): winit reads the socket but wakes only for its
+//! own events.
+//!
 //! The glue is thin and behind `PenSource`; everything else is headless:
 //! `Assembler` holds each tool's events until its frame and reports the
 //! frame, located over the drawing areas of the frame on screen
@@ -19,6 +23,7 @@ mod assemble;
 mod event;
 mod locate;
 mod raw;
+mod watch;
 pub(crate) mod wayland;
 
 #[cfg(test)]
@@ -59,5 +64,11 @@ impl PenInput {
             self.assembler.feed(raw, locate, &mut events);
         }
         events
+    }
+
+    /// Why events stopped coming promptly, given once (see
+    /// [`PenSource::failure`]).
+    pub fn failure(&mut self) -> Option<std::io::Error> {
+        self.source.failure()
     }
 }

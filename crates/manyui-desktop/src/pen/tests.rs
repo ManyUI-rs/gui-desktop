@@ -2,11 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 //! Pen input headless: frames assembled, located over the frame on
-//! screen, and well formed for the host.
+//! screen, and well formed for the host; the reader thread wakes the
+//! window for events it reads, stops when asked and ends on an error.
+
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::task::{Context, Waker};
+use std::thread;
+use std::time::Duration;
 
 use manyui_core::{Document, Widget};
 use manyui_raster::PixelRect;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::{Connection, Dispatch, QueueHandle};
 
+use super::watch::{self, Watch};
+use super::wayland::Watcher;
 use super::*;
 use crate::surface::{PlatformError, PresentTarget, Surface};
 use crate::theme::Theme;
@@ -550,4 +563,221 @@ fn positions_are_located_over_the_presented_frame_only() {
     assert!(locate
         .locate(f64::from(x) / 2.0 - 1.0, f64::from(y) / 2.0)
         .is_none());
+}
+
+#[test]
+fn a_document_shown_for_a_pen_frame_asks_for_a_redraw() {
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
+    surface.resize(800, 600, 1.0);
+    surface.show(pad_document()).unwrap();
+    surface.draw(&manyui_core::Labels::english()).unwrap();
+    surface.present(&mut Screen).unwrap();
+    assert!(!surface.needs_redraw());
+    // What `Application::pen` does on a frame: the window then asks
+    // winit for a redraw in the same turn of its loop.
+    surface.show(pad_document()).unwrap();
+    assert!(surface.needs_redraw());
+}
+
+struct Failing(Option<io::Error>);
+
+impl PenSource for Failing {
+    fn read(&mut self, _: &mut Vec<RawPen>) {}
+
+    fn failure(&mut self) -> Option<io::Error> {
+        self.0.take()
+    }
+}
+
+#[test]
+fn pen_input_reports_its_source_failure_once() {
+    let mut input = PenInput::new(Box::new(Failing(Some(io::Error::other("lost")))));
+    assert_eq!(input.failure().unwrap().to_string(), "lost");
+    assert!(input.failure().is_none());
+    assert!(input.pump(&Square).is_empty());
+}
+
+/// A socket whose reads give what the test sends.
+struct Script {
+    steps: mpsc::Receiver<io::Result<bool>>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl watch::Socket for Script {
+    fn read(&mut self) -> io::Result<bool> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        // The test hung up: as if asked to stop.
+        self.steps.recv().unwrap_or(Ok(false))
+    }
+}
+
+/// A waker that tells `woken` each time it is woken.
+fn counted() -> (Waker, mpsc::Receiver<()>) {
+    let (sender, woken) = mpsc::channel();
+    let waker = watch::waker(Box::new(move || {
+        let _ = sender.send(());
+    }));
+    (waker, woken)
+}
+
+#[test]
+fn the_reader_thread_reads_until_asked_to_stop() {
+    let (steps, script) = mpsc::channel();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (waker, woken) = counted();
+    let socket = Script {
+        steps: script,
+        reads: Arc::clone(&reads),
+    };
+    let mut thread = Watch::spawn(socket, waker).unwrap();
+    steps.send(Ok(true)).unwrap();
+    steps.send(Ok(true)).unwrap();
+    steps.send(Ok(false)).unwrap();
+    thread.join();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(thread.failure().is_none());
+    // Events wake their queue's waker, never the thread's.
+    assert!(woken.try_recv().is_err());
+}
+
+#[test]
+fn the_reader_thread_ends_on_an_error_and_reports_it_once() {
+    let (steps, script) = mpsc::channel();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (waker, woken) = counted();
+    let socket = Script {
+        steps: script,
+        reads: Arc::clone(&reads),
+    };
+    let mut thread = Watch::spawn(socket, waker).unwrap();
+    steps
+        .send(Err(io::Error::other("connection lost")))
+        .unwrap();
+    // The window is woken to take the failure.
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    // A thread that read again would now count a second read.
+    drop(steps);
+    thread.join();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(thread.failure().unwrap().to_string(), "connection lost");
+    assert!(thread.failure().is_none());
+}
+
+/// A compositor that answers each `wl_display.sync` at once, and nothing
+/// else: `wl_callback.done`, then `wl_display.delete_id`.
+fn compositor(mut stream: UnixStream) {
+    let mut request = [0_u8; 12];
+    while stream.read_exact(&mut request).is_ok() {
+        let word = |at: usize| u32::from_ne_bytes(request[at..at + 4].try_into().unwrap());
+        // Object 1 (the display), 12 bytes, opcode 0 (`sync`).
+        if word(0) != 1 || word(4) != 12 << 16 {
+            continue;
+        }
+        let callback = word(8);
+        let mut answer = Vec::new();
+        for value in [callback, 12 << 16, 0, 1, (12 << 16) | 1, callback] {
+            answer.extend_from_slice(&value.to_ne_bytes());
+        }
+        if stream.write_all(&answer).is_err() {
+            break;
+        }
+    }
+}
+
+/// A client connection and the compositor's end of it, or `None` where
+/// libwayland cannot be loaded.
+fn connection() -> Option<(Connection, UnixStream)> {
+    let (client, server) = UnixStream::pair().unwrap();
+    if let Ok(connection) = Connection::from_socket(client) {
+        Some((connection, server))
+    } else {
+        // A CI that has libwayland sets this so that the socket-pair tests
+        // cannot pass without running.
+        assert!(
+            std::env::var_os("MANYUI_REQUIRE_WAYLAND").is_none(),
+            "libwayland-client cannot be loaded, and MANYUI_REQUIRE_WAYLAND is set"
+        );
+        eprintln!("skipped: libwayland-client cannot be loaded");
+        None
+    }
+}
+
+/// Stands for the pen's queue.
+struct Probe(bool);
+
+impl Dispatch<WlCallback, ()> for Probe {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.0 = true;
+        }
+    }
+}
+
+/// Drop `watcher` as the window does when it closes, and wait for its
+/// thread to end.
+fn stops_promptly(watcher: Watcher) {
+    let (sender, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        drop(watcher);
+        let _ = sender.send(());
+    });
+    stopped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the thread stops when the window closes");
+}
+
+#[test]
+fn events_read_by_the_thread_wake_the_window_at_once() {
+    let Some((connection, server)) = connection() else {
+        return;
+    };
+    thread::spawn(move || compositor(server));
+    let (waker, woken) = counted();
+    let mut probe = connection.new_event_queue::<Probe>();
+    let mut state = Probe(false);
+    // Armed, as the pen's queue is by each dispatch.
+    let mut context = Context::from_waker(&waker);
+    assert!(probe
+        .poll_dispatch_pending(&mut context, &mut state)
+        .is_pending());
+    let watcher = Watcher::start(&connection, waker.clone()).unwrap();
+    // An event for the probe's queue; this thread never reads the socket.
+    let _ = connection.display().sync(&probe.handle(), ());
+    connection.flush().unwrap();
+    woken
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the thread wakes the window");
+    probe.dispatch_pending(&mut state).unwrap();
+    assert!(state.0);
+    // Armed again, and nothing comes: no wake, no busy loop.
+    assert!(probe
+        .poll_dispatch_pending(&mut context, &mut state)
+        .is_pending());
+    assert!(woken.recv_timeout(Duration::from_millis(200)).is_err());
+    // Stopped without the compositor's help.
+    stops_promptly(watcher);
+}
+
+#[test]
+fn a_lost_connection_ends_the_thread_and_is_reported() {
+    let Some((connection, server)) = connection() else {
+        return;
+    };
+    let (waker, woken) = counted();
+    let watcher = Watcher::start(&connection, waker).unwrap();
+    // The compositor goes away.
+    drop(server);
+    woken
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the failure wakes the window");
+    assert!(watcher.failure().is_some());
+    assert!(watcher.failure().is_none());
+    stops_promptly(watcher);
 }
