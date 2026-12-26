@@ -18,6 +18,12 @@
 //! frame, located over the drawing areas of the frame on screen
 //! (`Shown`). The host gets [`PenEvent`]s through
 //! [`crate::Application::pen`]: input, never an intent.
+//!
+//! Outside every drawing area the tool is the pointer instead: its tip
+//! is the primary button and its motion the hover, which the window gives
+//! the surface exactly as the mouse's (`PenOutput::Pointer`), so that a
+//! pen taps buttons, choices, rows and tiles. A compositor no longer
+//! emulates the pointer for a tool once the client binds `tablet-v2`.
 
 mod assemble;
 mod event;
@@ -29,7 +35,7 @@ pub(crate) mod wayland;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use assemble::Assembler;
+pub(crate) use assemble::{Assembler, PenOutput};
 pub use assemble::MAX_PENDING;
 pub use event::{
     Capabilities, PenEvent, PenPosition, TabletId, TabletInfo, ToolId, ToolInfo, ToolKind,
@@ -55,9 +61,9 @@ impl PenInput {
         }
     }
 
-    /// The pen events received since the last call, located with
-    /// `locate`.
-    pub fn pump(&mut self, locate: &dyn Locate) -> Vec<PenEvent> {
+    /// The pen and pointer events received since the last call, in order,
+    /// located with `locate`.
+    pub fn pump(&mut self, locate: &dyn Locate) -> Vec<PenOutput> {
         self.source.read(&mut self.raw);
         let mut events = Vec::new();
         for raw in self.raw.drain(..) {

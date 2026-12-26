@@ -23,7 +23,9 @@
 //! composition, synthetic keys and auto-repeated activation keys are
 //! ignored (MUI-022). A press on a target focuses it; a release acts on a
 //! button or a tree expander, or on a row or tile clicked twice
-//! ([`manyui_raster::Clicks`]).
+//! ([`manyui_raster::Clicks`]). A pen outside every drawing area is the
+//! pointer (MUI-055): its tip presses and releases, and its motion
+//! hovers, exactly as the mouse.
 //!
 //! # Text entries (MUI-048)
 //!
@@ -152,6 +154,7 @@ pub mod clipboard;
 pub mod damage;
 pub mod keys;
 pub mod pen;
+mod pointer;
 pub mod scale;
 mod surface;
 pub mod theme;
