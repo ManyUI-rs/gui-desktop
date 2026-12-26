@@ -650,7 +650,9 @@ fn the_reader_thread_ends_on_an_error_and_reports_it_once() {
         reads: Arc::clone(&reads),
     };
     let mut thread = Watch::spawn(socket, waker).unwrap();
-    steps.send(Err(io::Error::other("connection lost"))).unwrap();
+    steps
+        .send(Err(io::Error::other("connection lost")))
+        .unwrap();
     // The window is woken to take the failure.
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     // A thread that read again would now count a second read.
@@ -689,6 +691,12 @@ fn connection() -> Option<(Connection, UnixStream)> {
     if let Ok(connection) = Connection::from_socket(client) {
         Some((connection, server))
     } else {
+        // A CI that has libwayland sets this so that the socket-pair tests
+        // cannot pass without running.
+        assert!(
+            std::env::var_os("MANYUI_REQUIRE_WAYLAND").is_none(),
+            "libwayland-client cannot be loaded, and MANYUI_REQUIRE_WAYLAND is set"
+        );
         eprintln!("skipped: libwayland-client cannot be loaded");
         None
     }

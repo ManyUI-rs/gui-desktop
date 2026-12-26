@@ -154,7 +154,10 @@ impl WaylandPen {
     /// itself, and the reader thread too.
     fn dispatch(&mut self) {
         let mut context = Context::from_waker(&self.waker);
-        match self.queue.poll_dispatch_pending(&mut context, &mut self.state) {
+        match self
+            .queue
+            .poll_dispatch_pending(&mut context, &mut self.state)
+        {
             Poll::Ready(Ok(never)) => match never {},
             Poll::Ready(Err(_)) | Poll::Pending => {}
         }
