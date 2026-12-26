@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `revision_focus` example: a list whose focus the application
+  keeps and moves by a revision after each pick (KG-08c, KG-08d). The
+  first Enter on the moved cursor only shows it and the next acts; its
+  test checks that headless, and a window run shows it on screen.
 - A stroke cache for drawing areas (MUI-055), opt-in, for an application
   that shows a new document on each pen event, such as Sketcher:
   `WindowOptions::stroke_cache` (0, none, from `WindowOptions::new`) or

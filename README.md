@@ -203,6 +203,7 @@ cargo run --example demo        # needs a Wayland or X11 display
 cargo run --example instruments -- fr   # instrument pages, fr or en
 cargo run --example names -- he         # file names, ar or he
 cargo run --example form        # two text entries, checked on OK
+cargo run --example revision_focus  # a focus moved by a revision
 nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
 

@@ -90,3 +90,10 @@ name = "form"
 # Two text entries a person types into (MUI-048), whose values the
 # application owns; its test types, edits and checks them headless.
 test = true
+
+[[example]]
+name = "revision_focus"
+# A list whose focus the application moves by a revision (KG-08c,
+# KG-08d); its test checks that the first Enter on that cursor only
+# shows it and the next acts.
+test = true
