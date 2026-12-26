@@ -27,6 +27,20 @@
 //! read from the state keys act on (see `entry_state`), so that text
 //! typed right after Tab goes to the entry Tab reached, as in the text
 //! console, even before the frame showing it is presented.
+//!
+//! # A change of keyboard focus
+//!
+//! When the keyboard focus changes, what is on screen is unknown, and keys
+//! close until a frame is presented ([`Surface::focus_changed`]). A
+//! compositor also enters the window again when a keyboard or its keymap
+//! changes (sway does for each virtual keyboard), so the first keys after
+//! it would be lost. Edits of the focused text entry typed then are held
+//! instead, and given after the next frame, while it shows the same screen,
+//! revision and entry ([`Surface::release_held`]); any other key, click or
+//! document drops them, and nothing is held while a masked field is on
+//! screen.
+
+use std::collections::VecDeque;
 
 use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, Widget};
 use manyui_raster::{
@@ -47,6 +61,12 @@ const DEFAULT_LINE: u32 = 24;
 
 /// The ID of the footnote's text in the footer of a document shown.
 pub const FOOTNOTE_ID: &str = "manyui.desktop.footnote";
+
+/// The most edits held after a change of keyboard focus, until the next
+/// frame ([`Surface::focus_changed`]). The next one is refused, as every
+/// key is while keys are closed, and so is every edit after it until that
+/// frame: what is applied is always the start of what was typed.
+pub const MAX_HELD_EDITS: usize = 64;
 
 /// The kind of tree, table or tiles that has the focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +194,10 @@ pub enum Input {
     /// (`TextEdit::apply`) and answers every edit, accepted, clipped or
     /// refused, with exactly one new revision of the screen
     /// ([`Surface::show`]): edits typed meanwhile compose on that answer,
-    /// and Enter waits for it ([`Surface::release_held`]). Never a
-    /// masked field's (`Widget::SecretEntry` takes no key, MUI-047).
+    /// and Enter waits for it ([`Surface::release_held`]), as an edit typed
+    /// right after a change of keyboard focus waits for the next frame
+    /// ([`Surface::focus_changed`]). Never a masked field's
+    /// (`Widget::SecretEntry` takes no key, MUI-047).
     Entry(EntryIntent),
     /// Escape, or the Back button: leave the screen.
     Cancel,
@@ -234,6 +256,9 @@ pub struct Surface {
     /// A key held while edits were in flight would now be given
     /// ([`Self::release_held`]).
     releases: bool,
+    /// Edits typed while keys were closed only by a change of keyboard
+    /// focus, waiting for the next frame ([`Self::focus_changed`]).
+    held: Option<HeldEdits>,
 }
 
 impl std::fmt::Debug for Surface {
@@ -244,6 +269,7 @@ impl std::fmt::Debug for Surface {
             .field("window", &self.window)
             .field("presented", &self.shown.is_some())
             .field("clipboard", &self.clipboard.is_some())
+            .field("held_edits", &self.held_edits())
             .finish_non_exhaustive()
     }
 }
@@ -287,6 +313,7 @@ impl Surface {
             missing_glyphs,
             entry: None,
             releases: false,
+            held: None,
         })
     }
 
@@ -438,6 +465,7 @@ impl Surface {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
+        self.hold_answer(&document);
         let document = self.with_footnote(document);
         self.new_screen(&document);
         match &mut self.gate {
@@ -464,6 +492,7 @@ impl Surface {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
+        self.hold_answer(&document);
         let document = self.with_footnote(document);
         self.new_screen(&document);
         let result = match &mut self.gate {
@@ -473,6 +502,9 @@ impl Surface {
             }),
         };
         self.after_show();
+        if result.is_err() {
+            self.held = None;
+        }
         result.map_err(from_gate)
     }
 
@@ -536,18 +568,62 @@ impl Surface {
         self.redraw = true;
     }
 
-    /// The window lost or gained focus, or what is on screen is otherwise
-    /// unknown: keys and clicks close until a frame is presented.
+    /// What is on screen is unknown: keys and clicks close until a frame is
+    /// presented, and the edits held after a change of keyboard focus are
+    /// dropped. A change of keyboard focus is [`Self::focus_changed`].
     pub fn invalidate(&mut self) {
         if let Some(gate) = &mut self.gate {
             gate.invalidate();
         }
         self.pending = None;
         self.queued = None;
+        self.held = None;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
         self.redraw = true;
+    }
+
+    /// The window's keyboard focus changed: it was lost or gained, or the
+    /// compositor entered the window again, as it does when a keyboard or
+    /// its keymap changes. What is on screen is unknown, so keys and clicks
+    /// close until a frame is presented, as with [`Self::invalidate`], and
+    /// a redraw is asked for ([`Self::needs_redraw`]).
+    ///
+    /// When the frame of the document shown was on screen and a text entry
+    /// has the focus, nothing on screen changed but the focus: the edits
+    /// typed until the next frame ([`Self::key`] and [`Self::commit`]:
+    /// text, Backspace, Delete, Left, Right, Home, End and Control+V) are
+    /// held instead of refused, at most [`MAX_HELD_EDITS`], and
+    /// [`Self::release_held`] gives them one per presented frame, in key
+    /// order, while that frame shows the same screen, revision and focused
+    /// entry, then the host's answer to each. Any other key (Enter, Escape,
+    /// Tab, Up, Down, Control+C or Q) is refused as before and drops them,
+    /// as do a click, the wheel, an action of assistive technology, another
+    /// document or revision, and another loss: nothing acts on a screen not
+    /// seen, nor between edits held. Nothing is held while keys are closed
+    /// for another reason (a revision not presented yet), nor while a
+    /// masked field is on screen (MUI-047).
+    pub fn focus_changed(&mut self) {
+        let shown = self
+            .gate
+            .as_ref()
+            .is_some_and(ControllerGate::is_on_screen);
+        let held = match self.held.take() {
+            // Left, then entered again: the same hold.
+            Some(held) => Some(held),
+            None if shown => self.hold(),
+            None => None,
+        };
+        self.invalidate();
+        self.held = held;
+    }
+
+    /// How many edits are held after a change of keyboard focus
+    /// ([`Self::focus_changed`]): a count, never their text.
+    #[must_use]
+    pub fn held_edits(&self) -> usize {
+        self.held.as_ref().map_or(0, |held| held.edits.len())
     }
 
     /// Draw the document into the canvas with `labels`. The frame is
@@ -645,6 +721,7 @@ impl Surface {
             self.instruments = None;
             self.locale = None;
             self.queued = None;
+            self.held = None;
             return Ok(Presented::Background);
         }
         let Some((token, targets, access, instruments, locale)) = self.pending.take() else {
@@ -663,6 +740,16 @@ impl Surface {
             Ok(()) => {
                 // The gate's controller is now the one this frame drew.
                 self.refresh_entry();
+                // Keys are open again: an edit typed now is not held, and a
+                // hold with nothing in it ends.
+                self.held = self
+                    .held
+                    .take()
+                    .filter(|held| !held.edits.is_empty())
+                    .map(|mut held| {
+                        held.open = false;
+                        held
+                    });
                 Ok(Presented::Frame)
             }
             Err(error) => {
@@ -722,6 +809,8 @@ impl Surface {
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
         self.queued = None;
         self.clicks.reset();
+        // Nothing held after a change of keyboard focus acts after it.
+        self.held = None;
         let Some(node) = self.access.as_ref().and_then(|tree| tree.get(key)) else {
             return Input::Ignored;
         };
@@ -846,6 +935,10 @@ impl Surface {
     /// it uses, as in the text console: Left and Right in a tree, a table
     /// or tiles; `s` and `S` in a table (sort, and reverse); Backspace on
     /// tiles (zoom out). Elsewhere these keys are [`Input::Key`].
+    ///
+    /// Right after a change of keyboard focus, an edit is held until the
+    /// next frame and gives [`Input::Ignored`]; any other key drops the
+    /// edits held ([`Self::focus_changed`]).
     pub fn key(&mut self, event: KeyEvent) -> Input {
         let edit = if self.entry.is_some() {
             self.keys.accept_edit(&event)
@@ -856,8 +949,11 @@ impl Surface {
             self.queued = None;
             self.clicks.reset();
             return match edit {
-                EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
-                EntryKey::Paste => self.paste(),
+                EntryKey::Edit(edit) => self.edit(edit),
+                EntryKey::Paste => match self.pasted() {
+                    Some(text) => self.edit(TextEdit::Insert(text)),
+                    None => Input::Ignored,
+                },
                 EntryKey::Nothing => Input::Ignored,
             };
         }
@@ -866,6 +962,9 @@ impl Surface {
         };
         self.queued = None;
         self.clicks.reset();
+        // Escape, Interrupt or any key that is no edit: nothing held after
+        // a change of keyboard focus acts after it, nor around it.
+        self.held = None;
         match key.raster().or_else(|| self.collection_key(key)) {
             Some(raster) => self.handle(raster),
             None => Input::Key(key),
@@ -897,7 +996,8 @@ impl Surface {
     /// [`Input::Entry`]. What it composed before is never an edit: only
     /// committed text is. [`Input::Ignored`] without a focused entry: the
     /// window allows an input method only while one has the focus, and
-    /// committed text is never the application's.
+    /// committed text is never the application's. Right after a change of
+    /// keyboard focus it is held, as a key's text is ([`Self::key`]).
     pub fn commit(&mut self, text: &str) -> Input {
         self.keys.set_composing(false);
         if self.entry.is_none() || text.is_empty() {
@@ -905,7 +1005,31 @@ impl Surface {
         }
         self.queued = None;
         self.clicks.reset();
-        self.handle(RasterKey::Edit(TextEdit::Insert(text.to_owned())))
+        self.edit(TextEdit::Insert(text.to_owned()))
+    }
+
+    /// An edit of the focused text entry: held while keys are closed by a
+    /// change of keyboard focus ([`Self::focus_changed`]), else through the
+    /// gate. Typed once a frame is presented, before the edits held are
+    /// released, it drops them: the person has gone on.
+    fn edit(&mut self, edit: TextEdit) -> Input {
+        let entry = self.entry.as_deref();
+        let hold = self
+            .held
+            .as_mut()
+            .filter(|held| held.open && entry == Some(held.entry.as_str()));
+        if let Some(held) = hold {
+            if held.full || held.edits.len() >= MAX_HELD_EDITS {
+                // Refused, as without the hold, and so is every edit after
+                // it: none is applied after a gap.
+                held.full = true;
+                return Input::Refused(GateError::NotOnScreen);
+            }
+            held.edits.push_back(edit);
+            return Input::Ignored;
+        }
+        self.held = None;
+        self.handle(RasterKey::Edit(edit))
     }
 
     /// The widget ID of the focused text entry (MUI-048), in the state
@@ -939,30 +1063,68 @@ impl Surface {
     /// [`run`](crate::run) does. [`Input::Ignored`] when no key is held,
     /// or while an edit is still unanswered. A key typed before it is
     /// released drops it.
+    ///
+    /// The edits held after a change of keyboard focus
+    /// ([`Self::focus_changed`]) come first, one per call, in key order,
+    /// each as the [`Input::Entry`] the key would have given on the frame
+    /// on screen: the first once a frame is presented, each next one once
+    /// the host's answer to the one before is presented. They are dropped,
+    /// never given to another entry, when that frame shows another screen,
+    /// revision or focused entry, or a masked field. An edit given drops a
+    /// key held while edits were in flight, as an edit typed would.
     pub fn release_held(&mut self) -> Input {
+        if let Some(input) = self.release_edit() {
+            return input;
+        }
         if !self.releases {
             return Input::Ignored;
         }
         self.handle(RasterKey::ReleaseHeld)
     }
 
-    /// Control+V in the focused text entry: the clipboard's text as one
-    /// insert (MUI-048 §4), whose line breaks the controller turns into
-    /// spaces and whose other controls it removes; longer than
-    /// `MAX_INSERT_BYTES` then, it is refused, never cut. Only into a
-    /// text entry, whose value is public (MUI-018): a document holding one
-    /// is never a private view (MUI-048 §3, `EntryInPrivateView`), and
-    /// this surface shows none (a slot is refused, MUI-050). The
-    /// clipboard is read on this key only.
-    fn paste(&mut self) -> Input {
-        let Some(clipboard) = self.clipboard.as_mut() else {
-            return Input::Ignored;
-        };
-        let text = match clipboard.text() {
-            Ok(text) if !text.is_empty() => text,
-            _ => return Input::Ignored,
-        };
-        self.handle(RasterKey::Edit(TextEdit::Insert(text)))
+    /// The next edit held after a change of keyboard focus, through the
+    /// gate, if the frame on screen shows what it was typed in; `None` when
+    /// none is held, or when they are dropped.
+    fn release_edit(&mut self) -> Option<Input> {
+        let mut held = self.held.take()?;
+        let gate = self.gate.as_ref()?;
+        if held.open || held.answering || !gate.is_on_screen() {
+            // No frame since the focus changed, or the host's answer to the
+            // edit given last is not shown and presented yet: wait for it.
+            self.held = Some(held);
+            return Some(Input::Ignored);
+        }
+        let document = gate.document();
+        let same = document.screen_id() == held.screen_id
+            && document.revision() == held.revision
+            && self.entry.as_deref() == Some(held.entry.as_str())
+            && !has_masked(document);
+        if !same {
+            return None;
+        }
+        let edit = held.edits.pop_front()?;
+        let input = self.handle(RasterKey::Edit(edit));
+        let goes_on = matches!(input, Input::Entry(_) | Input::Redraw);
+        if goes_on && !held.edits.is_empty() {
+            // An edit the document refused gives no answer to wait for.
+            held.answering = matches!(input, Input::Entry(_));
+            self.held = Some(held);
+        }
+        Some(input)
+    }
+
+    /// The text Control+V inserts in the focused text entry: the
+    /// clipboard's, as one insert (MUI-048 §4), whose line breaks the
+    /// controller turns into spaces and whose other controls it removes;
+    /// longer than `MAX_INSERT_BYTES` then, it is refused, never cut. Only
+    /// into a text entry, whose value is public (MUI-018): a document
+    /// holding one is never a private view (MUI-048 §3,
+    /// `EntryInPrivateView`), and this surface shows none (a slot is
+    /// refused, MUI-050). The clipboard is read on this key only. `None`
+    /// without a clipboard or text in it.
+    fn pasted(&mut self) -> Option<String> {
+        let text = self.clipboard.as_mut()?.text().ok()?;
+        (!text.is_empty()).then_some(text)
     }
 
     /// The pointer moved to (`x`, `y`), in physical pixels of the window.
@@ -985,6 +1147,8 @@ impl Surface {
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
         let target = self.pointed();
         self.queued = None;
+        // Nothing held after a change of keyboard focus acts after it.
+        self.held = None;
         let key = if pressed {
             self.clicks.press(target, now_ms)
         } else {
@@ -1011,6 +1175,10 @@ impl Surface {
     }
 
     fn scroll(&mut self, keys: Vec<RasterKey>) -> Input {
+        if !keys.is_empty() {
+            // Nothing held after a change of keyboard focus acts after it.
+            self.held = None;
+        }
         let mut result = Input::Ignored;
         for key in keys {
             match self.handle(key) {
@@ -1077,6 +1245,43 @@ impl Surface {
             .unwrap_or_default();
         self.entry = state.focused;
         self.releases = state.releases;
+    }
+
+    /// Before `document` replaces the one shown, while edits are held after
+    /// a change of keyboard focus: the host's answer to the edit released
+    /// last keeps the others, on the same screen without a masked field;
+    /// any other document or revision, not seen, drops them (MUI-022).
+    fn hold_answer(&mut self, document: &Document) {
+        self.held = self
+            .held
+            .take()
+            .filter(|held| held.answering && held.screen_id == document.screen_id())
+            .filter(|_| !has_masked(document))
+            .map(|mut held| {
+                held.answering = false;
+                held.revision = document.revision();
+                held
+            });
+    }
+
+    /// A hold for the edits typed in the focused text entry of the
+    /// document shown after a change of keyboard focus, if an entry has
+    /// the focus and no masked field is on screen.
+    fn hold(&self) -> Option<HeldEdits> {
+        let entry = self.entry.clone()?;
+        let document = self.document()?;
+        if has_masked(document) {
+            return None;
+        }
+        Some(HeldEdits {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            entry,
+            edits: VecDeque::new(),
+            open: true,
+            full: false,
+            answering: false,
+        })
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -1150,6 +1355,30 @@ struct EntryState {
     releases: bool,
 }
 
+/// Edits typed in a text entry while keys were closed only by a change of
+/// keyboard focus ([`Surface::focus_changed`]), in key order. No `Debug`:
+/// its edits hold the text typed. Never made while a masked field is on
+/// screen (MUI-047).
+struct HeldEdits {
+    /// The screen on screen when the focus changed.
+    screen_id: String,
+    /// Its revision then, and then that of the host's answer to the edit
+    /// released last.
+    revision: Option<u64>,
+    /// The widget ID of the focused text entry they were typed in.
+    entry: String,
+    /// At most [`MAX_HELD_EDITS`].
+    edits: VecDeque<TextEdit>,
+    /// No frame was presented since the focus changed: an edit typed is
+    /// held.
+    open: bool,
+    /// An edit went beyond [`MAX_HELD_EDITS`]: it and every edit after it
+    /// until the frame are refused.
+    full: bool,
+    /// An edit was released and the host's answer is not shown yet.
+    answering: bool,
+}
+
 /// The focused text entry of the state keys act on, and whether a held
 /// key would now be released, read on a copy of the gate's controller.
 ///
@@ -1199,13 +1428,27 @@ fn collection_kind(document: &Document, widget: &str) -> Option<Collection> {
 
 /// Whether the body or the footer has a slot, at any depth.
 fn has_slot(document: &Document) -> bool {
+    has_widget(document, |widget| matches!(widget, Widget::Slot { .. }))
+}
+
+/// Whether the body or the footer has a masked field (`SecretEntry`,
+/// MUI-047), at any depth: a key typed while one is on screen may be part
+/// of a secret.
+fn has_masked(document: &Document) -> bool {
+    has_widget(document, |widget| matches!(widget, Widget::SecretEntry { .. }))
+}
+
+/// Whether the body or the footer has a widget `wanted` takes, at any
+/// depth.
+fn has_widget(document: &Document, wanted: impl Fn(&Widget) -> bool) -> bool {
     let mut pending: Vec<&Widget> = vec![document.root()];
     pending.extend(document.footer());
     while let Some(widget) = pending.pop() {
-        match widget {
-            Widget::Slot { .. } => return true,
-            Widget::Group { children, .. } => pending.extend(children),
-            _ => {}
+        if wanted(widget) {
+            return true;
+        }
+        if let Widget::Group { children, .. } = widget {
+            pending.extend(children);
         }
     }
     false
@@ -1217,5 +1460,7 @@ mod access_tests;
 mod collection_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod refocus_tests;
 #[cfg(test)]
 mod tests;

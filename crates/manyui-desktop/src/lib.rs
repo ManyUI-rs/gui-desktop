@@ -38,6 +38,9 @@
 //! The application applies it to its own value and answers every edit
 //! with one new revision of the screen; Enter typed while edits are
 //! unanswered waits for the last answer ([`Surface::release_held`]).
+//! A change of keyboard focus closes keys until a frame is presented: the
+//! edits typed meanwhile wait for that frame instead of being refused
+//! ([`Surface::focus_changed`]).
 //! Elsewhere keys mean what they meant before. An input method is
 //! allowed only while an entry has the focus. Assistive technology can
 //! set the caret and insert text, never set the value. A masked field
@@ -136,7 +139,7 @@ pub use keys::{decode, decode_text, Key, KeyEvent, KeyFilter};
 pub use pen::{PenEvent, PenPosition};
 pub use surface::{
     Collection, DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented,
-    ShowError, Surface, FOOTNOTE_ID,
+    ShowError, Surface, FOOTNOTE_ID, MAX_HELD_EDITS,
 };
 pub use theme::{contrast, text_on, Scheme, Theme};
 pub use window::{run, Application, Control, RunError, WindowOptions};

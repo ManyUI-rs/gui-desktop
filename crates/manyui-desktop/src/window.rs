@@ -402,7 +402,8 @@ impl<A: Application> Handler<A> {
                 self.publish();
             }
             if presented == Ok(Presented::Frame) {
-                // A key held while edits were in flight, now answered,
+                // An edit typed right after a change of keyboard focus, or
+                // a key held while edits were in flight, now answered,
                 // then an action of assistive technology.
                 queued = self.surface.release_held();
                 if queued == Input::Ignored {
@@ -502,8 +503,12 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             WindowEvent::Focused(_) => {
-                // Keyboard focus changed: keys wait for a new frame.
-                self.surface.invalidate();
+                // The keyboard focus changed, or the compositor entered the
+                // window again for a new keyboard or keymap (sway does for
+                // each virtual keyboard, as wtype makes): keys close until a
+                // new frame is presented, which `after` asks for, and the
+                // edits typed meanwhile wait for it (`release_held` below).
+                self.surface.focus_changed();
                 self.after(event_loop, Control::Continue);
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),

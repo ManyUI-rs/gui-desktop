@@ -237,6 +237,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first key after a change of keyboard focus is no longer lost. A
+  compositor enters the window again when a keyboard or its keymap
+  changes (sway does for each virtual keyboard, so each `wtype` call lost
+  its first key, and a lone End, Backspace, Tab or Enter did nothing),
+  and winit gives that as `WindowEvent::Focused`, which closed keys until
+  the next frame was presented: a key in the same batch of events came
+  before that frame and was refused. The window now calls the new
+  `Surface::focus_changed`: keys still close and a redraw is asked for,
+  but an edit of the focused text entry typed meanwhile (text, an input
+  method's text, Backspace, Delete, Left, Right, Home, End, Control+V)
+  is held, at most `MAX_HELD_EDITS` (64), and `Surface::release_held`
+  gives the edits after the next frame, one per frame and in key order,
+  only while that frame shows the same screen, revision and entry. Any
+  other key (Enter, Escape, Tab, Up, Down, Control+C or Q) is still
+  refused and drops them, as do a click, the wheel, an action of
+  assistive technology, another document or revision, and a key typed
+  before they are given. Nothing is held while keys are closed for a
+  revision not yet presented, nor while a masked field (`SecretEntry`,
+  MUI-047) is on screen; `Surface::held_edits` gives their count, never
+  their text.
 - The documentation builds with `RUSTDOCFLAGS="-D warnings"`: the `pen`
   module docs name its private items as code instead of linking them,
   and the `Surface::set_missing_glyphs` docs are wrapped like the rest.

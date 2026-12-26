@@ -18,7 +18,7 @@ use winit::keyboard::{Key as WinitKey, ModifiersState};
 use crate::clipboard::{Clipboard, ClipboardFailed};
 
 /// A text entry with its caret at the end.
-fn entry(id: &str, value: &str) -> Widget {
+pub(super) fn entry(id: &str, value: &str) -> Widget {
     Widget::TextEntry {
         id: id.into(),
         label: format!("Entry {id}"),
@@ -32,13 +32,13 @@ fn entry(id: &str, value: &str) -> Widget {
 
 /// The screen `form` at `revision`: the entries `host`, holding `value`,
 /// and `domain`, then OK.
-fn form(revision: u64, value: &str) -> Document {
+pub(super) fn form(revision: u64, value: &str) -> Document {
     document("form", vec![entry("host", value), entry("domain", "lan")])
         .with_revision(revision)
         .with_ok()
 }
 
-fn shown(document: Document) -> (Surface, Memory) {
+pub(super) fn shown(document: Document) -> (Surface, Memory) {
     let mut surface = super::tests::surface(document);
     let mut target = Memory::new(2);
     frame(&mut surface, &mut target);
@@ -46,7 +46,7 @@ fn shown(document: Document) -> (Surface, Memory) {
 }
 
 /// A key that typed `text`, as the window decodes it.
-fn typed(text: &str) -> KeyEvent {
+pub(super) fn typed(text: &str) -> KeyEvent {
     let none = ModifiersState::empty();
     KeyEvent {
         key: crate::keys::decode(&WinitKey::Character(text.into()), none),
@@ -58,7 +58,7 @@ fn typed(text: &str) -> KeyEvent {
 }
 
 /// The edit of `widget` of the form at `revision` the application gets.
-fn edit(widget: &str, revision: u64, edit: TextEdit) -> Input {
+pub(super) fn edit(widget: &str, revision: u64, edit: TextEdit) -> Input {
     Input::Entry(EntryIntent {
         screen_id: "form".into(),
         revision: Some(revision),
@@ -67,7 +67,7 @@ fn edit(widget: &str, revision: u64, edit: TextEdit) -> Input {
     })
 }
 
-fn insert(text: &str) -> TextEdit {
+pub(super) fn insert(text: &str) -> TextEdit {
     TextEdit::Insert(text.into())
 }
 
@@ -171,13 +171,13 @@ fn an_input_method_commits_one_insert_and_its_composition_none() {
 
 /// A clipboard holding `text`, counting its reads.
 #[derive(Clone)]
-struct Holding {
+pub(super) struct Holding {
     text: String,
-    reads: Rc<Cell<u32>>,
+    pub(super) reads: Rc<Cell<u32>>,
 }
 
 impl Holding {
-    fn new(text: &str) -> Self {
+    pub(super) fn new(text: &str) -> Self {
         Self {
             text: text.into(),
             reads: Rc::new(Cell::new(0)),
@@ -249,7 +249,7 @@ fn a_press_in_the_box_moves_the_caret_as_an_edit() {
     assert_eq!(surface.button(true, 0), edit("host", 1, caret));
 }
 
-fn masked(id: &str, length: u32) -> Widget {
+pub(super) fn masked(id: &str, length: u32) -> Widget {
     Widget::SecretEntry {
         id: id.into(),
         label: "Passphrase".into(),
