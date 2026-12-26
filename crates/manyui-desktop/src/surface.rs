@@ -32,7 +32,7 @@ use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, W
 use manyui_raster::{
     AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
     GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
-    RasterPage, Scale, Target, Targets,
+    RasterPage, Scale, StrokeCacheStats, Target, Targets, MAX_STROKE_CACHE_AREAS,
 };
 
 use crate::access::{AccessAction, Instruments, Locale};
@@ -230,6 +230,9 @@ pub struct Surface {
     footnote: Option<String>,
     clipboard: Option<Box<dyn Clipboard>>,
     missing_glyphs: MissingGlyphs,
+    /// The drawing areas whose strokes each renderer keeps the pixels of
+    /// (MUI-055): 0, the default, for none.
+    stroke_cache: usize,
     /// The widget ID of the focused text entry of the state keys act on.
     entry: Option<String>,
     /// A key held while edits were in flight would now be given
@@ -286,6 +289,7 @@ impl Surface {
             footnote: None,
             clipboard: None,
             missing_glyphs,
+            stroke_cache: 0,
             entry: None,
             releases: false,
         })
@@ -418,6 +422,51 @@ impl Surface {
     #[must_use]
     pub fn missing_glyphs(&self) -> MissingGlyphs {
         self.missing_glyphs
+    }
+
+    /// Keep, for up to `areas` drawing areas ([`MAX_STROKE_CACHE_AREAS`]
+    /// at most, a larger number is that), the pixels of the strokes already
+    /// drawn (MUI-055), so that a frame whose earlier strokes are unchanged
+    /// paints only the last one, the stroke being drawn, instead of every
+    /// stroke again. 0, the default, keeps none. For an application that
+    /// shows a new document on each pen event ([`crate::Application::pen`]),
+    /// its strokes growing; [`crate::WindowOptions::stroke_cache`] sets it
+    /// for the window from the start.
+    ///
+    /// Off or on, every frame is byte-identical to a full repaint: the
+    /// renderer uses an area's kept pixels only when the area and every
+    /// earlier stroke are those it painted them with, and compares strokes
+    /// by a keyed fingerprint, never keeping them. Each area kept takes 4
+    /// bytes per visible pixel, all together at most as much as the
+    /// canvas. Nothing private is ever kept: this surface draws no private
+    /// view. Kept for every canvas: a new size, scale, theme or product
+    /// makes a new renderer, with the same setting and nothing kept yet.
+    pub fn set_stroke_cache(&mut self, areas: usize) {
+        let areas = areas.min(MAX_STROKE_CACHE_AREAS);
+        if areas != self.stroke_cache {
+            self.stroke_cache = areas;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_stroke_cache(areas);
+            }
+        }
+    }
+
+    /// The drawing areas whose strokes are kept ([`Self::set_stroke_cache`]).
+    #[must_use]
+    pub fn stroke_cache(&self) -> usize {
+        self.stroke_cache
+    }
+
+    /// How often the frames of the current canvas started drawing areas
+    /// from their kept pixels, and how often they painted them whole
+    /// ([`Self::set_stroke_cache`]): a diagnostic for an application
+    /// checking its wiring. Counted from zero for each new canvas; `None`
+    /// before the window has one.
+    #[must_use]
+    pub fn stroke_cache_stats(&self) -> Option<StrokeCacheStats> {
+        self.renderer
+            .as_ref()
+            .map(GraphicalRenderer::stroke_cache_stats)
     }
 
     /// The canvas, XRGB8888, row-major: the last frame drawn. For headless
@@ -1183,11 +1232,13 @@ impl Surface {
         self.refresh_entry();
     }
 
-    /// A new canvas for the window's size, theme and product: nothing of
-    /// the old one is on screen any more as far as keys are concerned.
+    /// A new canvas for the window's size, theme and product, with the
+    /// stroke cache's setting and nothing kept: nothing of the old one is
+    /// on screen any more as far as keys are concerned.
     fn rebuild(&mut self) {
+        let stroke_cache = self.stroke_cache;
         self.renderer = self.window.and_then(|(width, height, scale_factor)| {
-            GraphicalRenderer::new(
+            let mut renderer = GraphicalRenderer::new(
                 self.fonts,
                 self.theme.style(self.product.clone()),
                 self.missing_glyphs,
@@ -1195,7 +1246,9 @@ impl Surface {
                 height,
                 physical_mm(width, height, scale_factor),
             )
-            .ok()
+            .ok()?;
+            renderer.set_stroke_cache(stroke_cache);
+            Some(renderer)
         });
         self.history.reset();
         self.shown = None;

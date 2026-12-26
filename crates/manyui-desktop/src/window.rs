@@ -125,6 +125,11 @@ pub struct WindowOptions {
     /// What the window draws for a character none of the embedded fonts
     /// can draw, chosen by the host (see [`Surface::new`]).
     pub missing_glyphs: MissingGlyphs,
+    /// The drawing areas whose strokes the renderer keeps the pixels of
+    /// (MUI-055, [`Surface::set_stroke_cache`]): 0, the default, for none;
+    /// at most [`manyui_raster::MAX_STROKE_CACHE_AREAS`]. For an
+    /// application that shows a new document on each pen event.
+    pub stroke_cache: usize,
 }
 
 impl WindowOptions {
@@ -132,7 +137,8 @@ impl WindowOptions {
     /// default: [`MissingGlyphs::Replace`] for most screens,
     /// [`MissingGlyphs::Refuse`] where a replaced character could mislead,
     /// such as a destructive confirmation. The rest: the title `ManyUI`,
-    /// 1024 × 768 logical pixels, the default theme and no product.
+    /// 1024 × 768 logical pixels, the default theme, no product and no
+    /// stroke cache.
     #[must_use]
     pub fn new(missing_glyphs: MissingGlyphs) -> Self {
         Self {
@@ -141,6 +147,7 @@ impl WindowOptions {
             theme: Theme::default(),
             product: None,
             missing_glyphs,
+            stroke_cache: 0,
         }
     }
 }
@@ -189,6 +196,7 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
     let mut surface =
         Surface::new(options.theme, options.missing_glyphs).map_err(|_| RunError::Font)?;
     surface.set_product(options.product.clone());
+    surface.set_stroke_cache(options.stroke_cache);
     // Opened on the first copy only.
     #[cfg(feature = "clipboard")]
     surface.set_clipboard(Some(Box::new(crate::clipboard::SystemClipboard::new())));

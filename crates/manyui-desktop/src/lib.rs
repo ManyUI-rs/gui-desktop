@@ -125,6 +125,13 @@
 //! nothing. The host keeps the strokes and shows them in its next
 //! document. No pen input on X11.
 //!
+//! A host that shows a new document on each pen event turns the stroke
+//! cache on ([`WindowOptions::stroke_cache`], or
+//! [`Surface::set_stroke_cache`]): the renderer then keeps the pixels of
+//! the strokes already drawn, for up to [`MAX_STROKE_CACHE_AREAS`] drawing
+//! areas, and paints only the stroke being drawn, each frame still
+//! byte-identical to a full repaint.
+//!
 //! # Not yet
 //!
 //! No About screen and no page keys of its own. The text an input method
@@ -162,7 +169,7 @@ pub use surface::{
 pub use theme::{contrast, text_on, Scheme, Theme};
 pub use window::{run, Application, Control, RunError, WindowOptions};
 
-pub use manyui_raster::{FocusCause, MissingGlyphs};
+pub use manyui_raster::{FocusCause, MissingGlyphs, StrokeCacheStats, MAX_STROKE_CACHE_AREAS};
 
 /// The documents and labels.
 pub use manyui_core;
