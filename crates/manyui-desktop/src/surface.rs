@@ -30,8 +30,9 @@
 
 use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, Widget};
 use manyui_raster::{
-    AccessTree, Clicks, ControllerGate, FontError, Fonts, FrameToken, GateError, GraphicalRenderer,
-    MissingGlyphs, PixelRect, RasterKey, RasterOutcome, RasterPage, Scale, Target, Targets,
+    AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
+    GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
+    RasterPage, Scale, StrokeCacheStats, Target, Targets, MAX_STROKE_CACHE_AREAS,
 };
 
 use crate::access::{AccessAction, Instruments, Locale};
@@ -229,6 +230,9 @@ pub struct Surface {
     footnote: Option<String>,
     clipboard: Option<Box<dyn Clipboard>>,
     missing_glyphs: MissingGlyphs,
+    /// The drawing areas whose strokes each renderer keeps the pixels of
+    /// (MUI-055): 0, the default, for none.
+    stroke_cache: usize,
     /// The widget ID of the focused text entry of the state keys act on.
     entry: Option<String>,
     /// A key held while edits were in flight would now be given
@@ -285,6 +289,7 @@ impl Surface {
             footnote: None,
             clipboard: None,
             missing_glyphs,
+            stroke_cache: 0,
             entry: None,
             releases: false,
         })
@@ -419,6 +424,51 @@ impl Surface {
         self.missing_glyphs
     }
 
+    /// Keep, for up to `areas` drawing areas ([`MAX_STROKE_CACHE_AREAS`]
+    /// at most, a larger number is that), the pixels of the strokes already
+    /// drawn (MUI-055), so that a frame whose earlier strokes are unchanged
+    /// paints only the last one, the stroke being drawn, instead of every
+    /// stroke again. 0, the default, keeps none. For an application that
+    /// shows a new document on each pen event ([`crate::Application::pen`]),
+    /// its strokes growing; [`crate::WindowOptions::stroke_cache`] sets it
+    /// for the window from the start.
+    ///
+    /// Off or on, every frame is byte-identical to a full repaint: the
+    /// renderer uses an area's kept pixels only when the area and every
+    /// earlier stroke are those it painted them with, and compares strokes
+    /// by a keyed fingerprint, never keeping them. Each area kept takes 4
+    /// bytes per visible pixel, all together at most as much as the
+    /// canvas. Nothing private is ever kept: this surface draws no private
+    /// view. Kept for every canvas: a new size, scale, theme or product
+    /// makes a new renderer, with the same setting and nothing kept yet.
+    pub fn set_stroke_cache(&mut self, areas: usize) {
+        let areas = areas.min(MAX_STROKE_CACHE_AREAS);
+        if areas != self.stroke_cache {
+            self.stroke_cache = areas;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_stroke_cache(areas);
+            }
+        }
+    }
+
+    /// The drawing areas whose strokes are kept ([`Self::set_stroke_cache`]).
+    #[must_use]
+    pub fn stroke_cache(&self) -> usize {
+        self.stroke_cache
+    }
+
+    /// How often the frames of the current canvas started drawing areas
+    /// from their kept pixels, and how often they painted them whole
+    /// ([`Self::set_stroke_cache`]): a diagnostic for an application
+    /// checking its wiring. Counted from zero for each new canvas; `None`
+    /// before the window has one.
+    #[must_use]
+    pub fn stroke_cache_stats(&self) -> Option<StrokeCacheStats> {
+        self.renderer
+            .as_ref()
+            .map(GraphicalRenderer::stroke_cache_stats)
+    }
+
     /// The canvas, XRGB8888, row-major: the last frame drawn. For headless
     /// tests and goldens.
     #[must_use]
@@ -428,7 +478,12 @@ impl Surface {
 
     /// Show `document`, a public screen: drawn at the next
     /// [`Self::draw`]. A new screen starts with the first enabled choice
-    /// focused; a new revision of the same screen keeps the focus by ID.
+    /// focused and opens at the top, its focus scrolled into view only once
+    /// a key moves it or acts on it (KG-01); a new revision of the same
+    /// screen keeps the focus by ID. When a revision makes the focused
+    /// choice unavailable or removes it, the focus goes to the first
+    /// enabled choice, which the person never chose: the first Enter or OK
+    /// only shows it, and the next one acts (KG-08d).
     ///
     /// # Errors
     ///
@@ -451,6 +506,13 @@ impl Surface {
     /// [`Self::show`] with the host's focused choice: `Some(id)` focuses
     /// that enabled choice, `None` no choice.
     ///
+    /// On the screen already shown, a focus on another choice than the one
+    /// before is taken as one the person did not move to
+    /// ([`FocusCause::Revision`], the safe default): the first Enter or OK
+    /// only shows it, and the next one, once a frame shows it, acts
+    /// (KG-08d). A host that moved its focus for the person's key says so
+    /// with [`Self::show_focused_by`].
+    ///
     /// # Errors
     ///
     /// [`ShowError::OnScreenOnly`] as [`Self::show`];
@@ -461,13 +523,34 @@ impl Surface {
         document: Document,
         focus: Option<&str>,
     ) -> Result<(), ShowError> {
+        self.show_focused_by(document, focus, FocusCause::Revision)
+    }
+
+    /// [`Self::show_focused`], with why the host's focus changed on the
+    /// screen already shown: [`FocusCause::Person`] when the host moved its
+    /// selection because of the person's key in this turn (an
+    /// [`Input::Key`] it handles itself, say), which Enter and OK then act
+    /// on once a frame shows it; [`FocusCause::Revision`] for anything
+    /// else, such as a new revision that made the selected choice
+    /// unavailable, which Enter or OK first only shows (KG-08d). On another
+    /// screen nothing moved, and the cause changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::show_focused`].
+    pub fn show_focused_by(
+        &mut self,
+        document: Document,
+        focus: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), ShowError> {
         if has_slot(&document) {
             return Err(ShowError::OnScreenOnly);
         }
         let document = self.with_footnote(document);
         self.new_screen(&document);
         let result = match &mut self.gate {
-            Some(gate) => gate.replace_document_focused(document, focus),
+            Some(gate) => gate.replace_document_focused_by(document, focus, cause),
             None => ControllerGate::new_focused(document, focus).map(|gate| {
                 self.gate = Some(gate);
             }),
@@ -503,10 +586,46 @@ impl Surface {
     }
 
     /// Whether an action would be accepted now: a frame is presented and
-    /// no key moved the focus since.
+    /// no key moved the focus since. Enter or OK on the list's cursor may
+    /// still only show it first ([`Self::can_act_on_choice`]).
     #[must_use]
     pub fn can_act(&self) -> bool {
         self.gate.as_ref().is_some_and(ControllerGate::can_act)
+    }
+
+    /// [`Self::can_act`], and the frame on screen drew the list's cursor
+    /// whole in view, where no revision moved it by itself since the
+    /// person last looked at it (KG-08a, KG-08d). Enter and OK through
+    /// [`Self::key`] and [`Self::button`] already follow this rule; an
+    /// application that acts on the focused choice itself, on a key of its
+    /// own ([`Input::Key`]), asks this first, and while it is false acts on
+    /// nothing and calls [`Self::reveal_focused_choice`] instead (KG-08c).
+    #[must_use]
+    pub fn can_act_on_choice(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| gate.can_act_on_choice())
+    }
+
+    /// Show the list's cursor without acting on it (KG-08c): the next frame
+    /// scrolls it whole into view and acknowledges a cursor a revision
+    /// moved, as a first Enter would. Returns whether anything changed:
+    /// `false` when no frame is on screen, a key was taken since, or the
+    /// cursor is already seen. Once the frame showing it is presented,
+    /// [`Self::can_act_on_choice`] is true and the application's next key
+    /// may act.
+    pub fn reveal_focused_choice(&mut self) -> bool {
+        let revealed = self
+            .gate
+            .as_mut()
+            .is_some_and(|gate| gate.reveal_focused_choice());
+        if revealed {
+            self.queued = None;
+            self.clicks.reset();
+            self.redraw = true;
+            self.refresh_entry();
+        }
+        revealed
     }
 
     /// How the frame on screen used the height, once one is presented.
@@ -1113,11 +1232,13 @@ impl Surface {
         self.refresh_entry();
     }
 
-    /// A new canvas for the window's size, theme and product: nothing of
-    /// the old one is on screen any more as far as keys are concerned.
+    /// A new canvas for the window's size, theme and product, with the
+    /// stroke cache's setting and nothing kept: nothing of the old one is
+    /// on screen any more as far as keys are concerned.
     fn rebuild(&mut self) {
+        let stroke_cache = self.stroke_cache;
         self.renderer = self.window.and_then(|(width, height, scale_factor)| {
-            GraphicalRenderer::new(
+            let mut renderer = GraphicalRenderer::new(
                 self.fonts,
                 self.theme.style(self.product.clone()),
                 self.missing_glyphs,
@@ -1125,7 +1246,9 @@ impl Surface {
                 height,
                 physical_mm(width, height, scale_factor),
             )
-            .ok()
+            .ok()?;
+            renderer.set_stroke_cache(stroke_cache);
+            Some(renderer)
         });
         self.history.reset();
         self.shown = None;
@@ -1156,11 +1279,12 @@ struct EntryState {
 /// The gate never lends its controller, but each draw gets a copy
 /// (`ControllerGate::draw`): a draw whose closure returns an error leaves
 /// no pending frame, advances nothing and changes nothing (manyui-gate
-/// `d615274`), so the copy can be read. It follows the document, as the
-/// next key would make the gate's controller do, and gives a held key only
-/// once every edit is answered (`RasterController::release`); then the
-/// same release through the gate gives that key. The renderer's own
-/// switch for text input is `RasterController::focused_entry`.
+/// `d615274`, unchanged at `410082d`), so the copy can be read. It
+/// follows the document, as the next key would make the gate's controller
+/// do, and gives a held key only once every edit is answered
+/// (`RasterController::release`); then the same release through the gate
+/// gives that key. The renderer's own switch for text input is
+/// `RasterController::focused_entry`.
 fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
     let mut state = None;
     let _ = gate.draw(|draft| -> Result<(RasterPage, ()), ()> {
@@ -1217,5 +1341,7 @@ mod access_tests;
 mod collection_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod stroke_tests;
 #[cfg(test)]
 mod tests;

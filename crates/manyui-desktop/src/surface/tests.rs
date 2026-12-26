@@ -486,3 +486,101 @@ fn the_debug_form_holds_no_document_text() {
     assert!(!text.contains("Choice"), "{text}");
     assert!(!text.contains("Title"), "{text}");
 }
+
+#[test]
+fn a_host_focus_a_revision_moved_is_shown_before_enter_acts() {
+    // KG-08d: on the screen shown, the host's focus on another choice is
+    // one the person never chose, unless the host says otherwise.
+    let mut surface = surface(choices());
+    let mut target = Memory::new(2);
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act_on_choice());
+    surface.show_focused(choices(), Some("b")).unwrap();
+    assert!(!surface.can_act_on_choice(), "not presented");
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act());
+    assert!(!surface.can_act_on_choice());
+    // The first Enter only confirms where the focus went.
+    assert_eq!(surface.key(key(Key::Activate)), Input::Redraw);
+    assert_eq!(
+        surface.key(key(Key::Activate)),
+        Input::Refused(GateError::UnseenFocus)
+    );
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act_on_choice());
+    assert_eq!(surface.key(key(Key::Activate)), select("b"));
+}
+
+#[test]
+fn a_host_focus_the_person_moved_acts_once_presented() {
+    let mut surface = surface(choices());
+    let mut target = Memory::new(2);
+    frame(&mut surface, &mut target);
+    surface
+        .show_focused_by(choices(), Some("c"), FocusCause::Person)
+        .unwrap();
+    assert_eq!(surface.focused_choice(), Some("c"));
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act_on_choice());
+    assert_eq!(surface.key(key(Key::Activate)), select("c"));
+    // A revision keeping the same choice moves nothing.
+    surface.show_focused(choices(), Some("c")).unwrap();
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act_on_choice());
+}
+
+/// The screen `s` with 60 choices: taller than an 800 × 600 window.
+fn long() -> Document {
+    document("s", (0..60).map(|i| choice(&format!("c{i}"))).collect())
+}
+
+#[test]
+fn a_new_screen_opens_at_the_top_and_enter_shows_a_cursor_below_the_fold() {
+    // KG-01, KG-08a: the host's focus below the fold is not scrolled to
+    // until a key acts on it, and Enter first shows it.
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
+    surface.resize(800, 600, 1.0);
+    surface.show_focused(long(), Some("c59")).unwrap();
+    let mut target = Memory::new(2);
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.fit(), Some(Fit::Scroll));
+    let shown = surface.accessibility().unwrap();
+    assert!(shown.get("choice:c59").is_some_and(|node| node.offscreen));
+    assert!(surface.can_act());
+    assert!(!surface.can_act_on_choice());
+    assert_eq!(surface.key(key(Key::Activate)), Input::Redraw);
+    frame(&mut surface, &mut target);
+    let shown = surface.accessibility().unwrap();
+    assert!(shown.get("choice:c59").is_some_and(|node| !node.offscreen));
+    assert!(surface.can_act_on_choice());
+    assert_eq!(
+        surface.key(key(Key::Activate)),
+        Input::Select(Select {
+            screen_id: "s".into(),
+            choice_id: "c59".into(),
+        })
+    );
+}
+
+#[test]
+fn the_application_reveals_the_cursor_before_acting_itself() {
+    // KG-08c: an application acting on its own key asks first, and shows
+    // the cursor instead while it is not seen.
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
+    surface.resize(800, 600, 1.0);
+    assert!(!surface.can_act_on_choice());
+    assert!(!surface.reveal_focused_choice(), "no gate");
+    surface.show_focused(long(), Some("c59")).unwrap();
+    let mut target = Memory::new(2);
+    assert!(!surface.reveal_focused_choice(), "not presented");
+    frame(&mut surface, &mut target);
+    assert!(!surface.can_act_on_choice());
+    assert!(surface.reveal_focused_choice());
+    assert!(surface.needs_redraw());
+    assert!(!surface.can_act_on_choice(), "not shown yet");
+    assert!(!surface.reveal_focused_choice(), "a key was taken since");
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act_on_choice());
+    assert!(!surface.reveal_focused_choice(), "already seen");
+    assert_eq!(surface.focused_choice(), Some("c59"));
+}

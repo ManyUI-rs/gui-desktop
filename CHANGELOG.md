@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A stroke cache for drawing areas (MUI-055), opt-in, for an application
+  that shows a new document on each pen event, such as Sketcher:
+  `WindowOptions::stroke_cache` (0, none, from `WindowOptions::new`) or
+  `Surface::set_stroke_cache(areas)` keeps, for up to `areas` drawing
+  areas (`MAX_STROKE_CACHE_AREAS`, 8, at most), the pixels of the
+  strokes already drawn, so that a frame whose earlier strokes are
+  unchanged paints only the stroke being drawn instead of every stroke
+  again. It is `manyui-raster`'s `GraphicalRenderer::set_stroke_cache`,
+  given to the current renderer and to every renderer the surface makes
+  for a new size, scale, theme or product, which starts with nothing
+  kept. Every frame stays byte-identical to a full repaint, and nothing
+  private is ever kept (the surface draws no private view). Each area
+  kept takes 4 bytes per visible pixel, all together at most a canvas.
+  `Surface::stroke_cache` reads the setting and
+  `Surface::stroke_cache_stats` gives the renderer's hits and misses
+  (`StrokeCacheStats`, re-exported with `MAX_STROKE_CACHE_AREAS`), a
+  diagnostic for an application checking its wiring.
+- `Surface::show_focused_by(document, focus, FocusCause)`: a host that
+  keeps the selection itself says why its focus changed on the screen
+  shown (KG-08d), `FocusCause::Person` when it moved its selection for
+  the person's key this turn, else `FocusCause::Revision`, what
+  `show_focused` now assumes. `FocusCause` is re-exported.
+- `Surface::can_act_on_choice` and `Surface::reveal_focused_choice`
+  (`manyui-raster`'s `HostActivation`, KG-08c), for an application that
+  acts on the focused choice on a key of its own: while the list's
+  cursor is not seen, it acts on nothing and reveals it instead.
+
 - Text entries are edited in the window (MUI-048 §4, §5 "Desktop"). While
   a `TextEntry` is focused, typed text in any script (winit's
   `KeyEvent::text`, or an input method's commit) is a
@@ -51,6 +78,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the application's checks on OK (`cargo run --example form`).
 
 ### Changed
+
+- `manyui-raster` pinned at `main` `95d1919`, and `manyui-core`,
+  `manyui-gate` (and raster's `manyui-cli`) at `manyui-rs` `main`
+  `410082d`, the revision raster uses (one `manyui-core` per build; the
+  lock changes only these revisions). What changes in the window:
+  - **A new screen opens at the top** (KG-01), whatever has the focus;
+    the focus is scrolled into view once a key, a click or an edit moves
+    it or acts on it. A new revision of the same screen keeps its scroll.
+  - **Show, then act** (KG-08a, KG-08d): Enter, or a click on OK, on a
+    list's cursor the frame on screen did not draw whole in view only
+    scrolls it into view, and on a cursor a new revision moved by itself
+    (the choice it was on became unavailable or was removed) only
+    confirms it; both give `Input::Redraw`, and the next press, once a
+    frame shows the cursor, acts. The arrows, Tab, the wheel, the page
+    keys and a click on a choice acknowledge a moved cursor at once.
+    `Surface::show_focused` on the screen shown takes a focus on
+    another choice as such a move: a host that moved its focus for the
+    person's key says so with `show_focused_by` and `FocusCause::Person`,
+    or each move needs one more press before Enter acts.
+  - The radio dot marks the list's cursor only where Enter or OK acts on
+    it, and assistive technology hears it as selected only then; OK and
+    Enter in a text entry never act on an action row.
+  - **Right-to-left documents are laid out mirrored** (UT-20): texts end
+    at the right edge, the buttons stand at the bottom left with OK
+    leftmost, the scroll bar is on the left, tree rows indent leftwards;
+    instruments stay physical. Clicks, the input method's area and
+    assistive technology's bounds follow, as they all come from the
+    renderer's layout; nothing in the window hard-codes a side, and keys
+    are unchanged (Left still collapses a tree row).
+  - A stack light's green tier is drawn green.
+  - `manyui-core` gains the full-view mark (`Document::requires_full_view`,
+    MUI-072); `manyui-raster` `95d1919` does not act on it yet, nor does
+    the window.
+
+  An application's own capture goldens of a screen that opened scrolled,
+  of a choice list drawn with a dot while something else had the focus,
+  or of a right-to-left screen need recording again, and a test that
+  pressed Enter on a cursor below the fold or one a revision moved must
+  press it twice, with a frame between.
+- **BREAKING:** `WindowOptions` gains `stroke_cache`: a struct literal
+  without `..WindowOptions::new(missing)` must set it.
 
 - **BREAKING:** `KeyEvent` gains `text`, the text the key typed, and is
   no longer `Copy`; its `Debug` says whether the key typed text, never

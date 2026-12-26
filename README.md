@@ -19,10 +19,11 @@ tables and tiles, and assistive technology through AccessKit.
 - **Private content is refused.** A document with a `Slot` is refused, and
   no `PrivateView` is ever taken: a compositor copies client buffers, so
   the wiping guarantees of MUI-050 cannot hold in a window.
-- **Whole frames or nothing.** `manyui-raster` (`unicode-raster`
-  `93ccd4f`, MUI-057) draws public text in both directions, shaped, with
+- **Whole frames or nothing.** `manyui-raster` (`main` `95d1919`,
+  MUI-057) draws public text in both directions, shaped, with
   Noto Sans Arabic and Hebrew beside Noto Sans, each field as its own
-  bidirectional isolate, and control characters as visible escapes. A
+  bidirectional isolate, and control characters as visible escapes; a
+  right-to-left document is laid out mirrored (UT-20). A
   character none of its fonts can draw (CJK, emoji, …) is drawn as the
   host chose, with no default: `Surface::new(theme, missing)` and
   `WindowOptions::new(missing)` take a `MissingGlyphs`. Most screens
