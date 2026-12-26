@@ -35,8 +35,8 @@ pub(crate) mod wayland;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use assemble::{Assembler, PenOutput};
 pub use assemble::MAX_PENDING;
+pub(crate) use assemble::{Assembler, PenOutput};
 pub use event::{
     Capabilities, PenEvent, PenPosition, TabletId, TabletInfo, ToolId, ToolInfo, ToolKind,
 };

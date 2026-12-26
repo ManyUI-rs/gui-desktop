@@ -961,10 +961,7 @@ fn a_tap_outside_every_area_clicks_a_choice_as_the_mouse_does() {
     let mut taps = Vec::new();
     let mut clicks = Vec::new();
     for (down, up) in [(1000_u64, 1050), (1200, 1250)] {
-        for (event, now, pressed) in [
-            (ToolEvent::Down, down, true),
-            (ToolEvent::Up, up, false),
-        ] {
+        for (event, now, pressed) in [(ToolEvent::Down, down, true), (ToolEvent::Up, up, false)] {
             let raws = vec![tool(event), frame(now as u32)];
             let (events, inputs) = deliver(&mut assembler, &mut pen, raws, now);
             assert!(events.is_empty(), "{events:?}");
