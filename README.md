@@ -87,8 +87,9 @@ window alone, named by its title, while the background is shown.
 - Text in both directions (MUI-057, UT-34): the screen's language
   (`Document::with_lang`) is set on every node (`Node::language`) and its
   base direction on the window (`Node::text_direction`). A text entry
-  (MUI-048) is an AccessKit `TextInput`, read only (this window does not
-  edit entries yet), holding one text run: its value, its characters
+  (MUI-048) is an AccessKit `TextInput`, editable unless disabled
+  (caret and insert through the renderer, never `SetValue`), holding one
+  text run: its value, its characters
   (grapheme clusters), and its direction by the first strong character
   of the field, else the screen's base direction (UT-05); its caret is a
   collapsed text selection. The surface keeps the document's language
@@ -160,6 +161,15 @@ table or tiles takes (above). Keys during input-method composition, keys
 the platform synthesises on focus, and auto-repeats of any key that is not
 a navigation key are ignored: a held Enter never activates the next screen.
 
+In a focused text entry (MUI-048), typed text in any script, an input
+method's commit and Control+V (the clipboard's text) are inserts, and
+Backspace, Delete, Left, Right, Home and End are edits, all sent to the
+renderer, whose answer comes back as `Input::Entry` for the application
+to check and apply; Enter, Escape, Tab, Shift+Tab, Up, Down, Page Up and
+Down and the interrupt keep their meaning. The input method is allowed
+only while a text entry is focused, and a masked field takes no key, no
+paste and no input method. The composition is not drawn yet.
+
 ## Theme and scale
 
 The application supplies light or dark and the accent (`Theme`); the
@@ -171,8 +181,8 @@ the scale factor chooses the renderer's text scale (1, 1.25, 1.5 or 2).
 
 ## What it does not do
 
-No network, no files, no privileges. It returns selections, confirmations
-and keys; the application acts on them.
+No network, no files, no privileges. It returns selections, confirmations,
+entry edits and keys; the application acts on them.
 
 ## Licences
 
@@ -191,6 +201,7 @@ cargo test                      # headless; needs cargo-deny
 cargo run --example demo        # needs a Wayland or X11 display
 cargo run --example instruments -- fr   # instrument pages, fr or en
 cargo run --example names -- he         # file names, ar or he
+cargo run --example form        # two text entries, checked on OK
 nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
 

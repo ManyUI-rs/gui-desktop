@@ -25,6 +25,25 @@
 //! button or a tree expander, or on a row or tile clicked twice
 //! ([`manyui_raster::Clicks`]).
 //!
+//! # Text entries (MUI-048)
+//!
+//! `manyui-raster` draws each `Widget::TextEntry` from the document only:
+//! the host owns the value, and the window never echoes a key. While an
+//! entry has the focus ([`Surface::focused_entry`]), the text a key types
+//! from the keyboard layout (any script, dead keys and compose included,
+//! [`decode_text`]), an input method's committed text
+//! ([`Surface::commit`]), Backspace, Delete, Left, Right, Home, End,
+//! Control+V (a paste of the clipboard's text) and a press in the box give
+//! [`Input::Entry`], a relative edit checked against the document shown.
+//! The application applies it to its own value and answers every edit
+//! with one new revision of the screen; Enter typed while edits are
+//! unanswered waits for the last answer ([`Surface::release_held`]).
+//! Elsewhere keys mean what they meant before. An input method is
+//! allowed only while an entry has the focus. Assistive technology can
+//! set the caret and insert text, never set the value. A masked field
+//! (`Widget::SecretEntry`, MUI-047) takes no key: nothing typed is ever
+//! drawn, spoken or given for it.
+//!
 //! # Trees, tables and tiles
 //!
 //! `manyui-raster` draws them and its controller keeps their focus
@@ -87,7 +106,9 @@
 //!
 //! # Not yet
 //!
-//! No About screen and no page keys of its own.
+//! No About screen and no page keys of its own. The text an input method
+//! composes is not drawn at the caret (only its committed text is an
+//! edit), as `manyui-raster` does not draw it yet.
 //! No network, no files, no privileges: the application acts on what the
 //! surface returns.
 //!
@@ -111,7 +132,7 @@ mod window;
 
 pub use access::{AccessAction, AccessBridge, AccessLabels, Instruments, Locale};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
-pub use keys::{decode, Key, KeyEvent, KeyFilter};
+pub use keys::{decode, decode_text, Key, KeyEvent, KeyFilter};
 pub use pen::{PenEvent, PenPosition};
 pub use surface::{
     Collection, DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented,

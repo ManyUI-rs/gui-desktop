@@ -7,13 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Text entries are edited in the window (MUI-048 §4, §5 "Desktop"). While
+  a `TextEntry` is focused, typed text in any script (winit's
+  `KeyEvent::text`, or an input method's commit) is a
+  `RasterKey::Edit(TextEdit::Insert)`, and Backspace, Delete, Left,
+  Right, Home and End are edits; Enter, Escape, Tab, Shift+Tab, Up, Down,
+  Page Up, Page Down, Ctrl+C and Ctrl+Q keep their meaning, and outside
+  an entry every key is the application's, as before. The renderer's answer comes back as the new
+  `Input::Entry(EntryIntent)`, which the application checks against its
+  document (`Document::check_entry_intent`), applies and answers with
+  a new revision; a key typed while edits are unanswered is held by the
+  renderer and released by `Surface::release_held` once the answer is
+  shown (the window does it after each frame). A press in an entry's box
+  moves the caret as an edit.
+- Paste: Ctrl+V inserts the clipboard's text (`Clipboard::text`, with a
+  default that fails, and `SystemClipboard::text`) into the focused text
+  entry only, the renderer turning line breaks into spaces and refusing,
+  never cutting, an insert over `MAX_INSERT_BYTES`. Nothing is read from
+  the clipboard outside a text entry.
+- Input methods: the window allows one (`set_ime_allowed`) only while a
+  text entry is focused, never for a masked field, places its candidate
+  window at the entry (`set_ime_cursor_area`), and turns its commit into
+  one insert (`Surface::commit`); keys go to the input method while it
+  composes. The composition itself is not drawn yet (TODO MUI-048 §4
+  "Input methods"): the renderer has no draw-time parameter for it.
+- `Surface::focused_entry` and `Surface::focused_entry_rect` name the
+  focused text entry and where it is shown; `keys::decode_text` keeps the
+  text of a key that types, without Ctrl, Alt or Super and without
+  control characters.
+- Assistive technology edits a text entry (`Role::TextInput`, MUI-048,
+  MUI-057 UT-34), an AccessKit `TextInput` with one text run holding its
+  value and its caret as a collapsed text selection: `SetTextSelection`
+  (collapsed, in its run) moves the caret (`AccessAction::SetCaret`) and
+  `ReplaceSelectedText` inserts at the caret (`AccessAction::Insert`),
+  both through the renderer, like a key; `SetValue` is refused, as the
+  host owns the value. A disabled entry is read only, and an entry with
+  an error is `invalid`. A masked field (`SecretEntry`, MUI-047) takes
+  no key, no paste, no input method and no edit of assistive technology,
+  and its value is never in the tree.
+- `examples/form.rs`: a form whose two text entries are edited by typing,
+  with the application's checks on OK (`cargo run --example form`).
+
 ### Changed
 
-- A text entry (`Role::TextInput`, MUI-048) is now an AccessKit
-  `TextInput`, read only, with one text run holding its value, instead of
-  a label; its caret is a collapsed text selection (MUI-057, UT-34).
-  AT-SPI gives it the Text and EditableText interfaces (role "entry",
-  state read-only); editing calls fail, as the window edits no entry yet.
+- **BREAKING:** `KeyEvent` gains `text`, the text the key typed, and is
+  no longer `Copy`; its `Debug` says whether the key typed text, never
+  the text. `KeyFilter::accept` takes a `&KeyEvent`. `Key` is
+  `#[non_exhaustive]` and gains `Delete` and `Paste` (Ctrl+V), which,
+  like `Left`, `Right` and `Letter`, are no raster key.
+- **BREAKING:** `AccessAction` is no longer `Copy` and gains `SetCaret`
+  and `Insert`.
+- No pin changes: `manyui-raster` `93ccd4f` already edits entries
+  (`RasterKey::Edit`, `RasterKey::ReleaseHeld`, `RasterOutcome::Entry`).
 - **BREAKING:** the missing-glyph choice is explicit, with no default,
   as in `manyui-raster` `93ccd4f` (MUI-057, UT-14, UT-14a).
   `Surface::new(theme, missing_glyphs)` takes a `MissingGlyphs`, and
@@ -51,11 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MUI-056) are drawn natively, or as their text equivalent in a box
   (`Targets::instrument_fallbacks`), and come with `Role::Instrument`
   in the accessibility tree. Text entries (MUI-048) are drawn by the
-  renderer, but this window does not edit them yet: it sends no
-  `RasterKey::Edit`, so no edit is ever in flight and no key is held
-  (`RasterKey::ReleaseHeld` is never needed); `RasterOutcome::Entry`
-  would be a redraw, a press in an entry's box (`Target::Entry`) only
-  focuses it, and a `Role::TextInput` node is given as a label.
+  renderer (and edited in the window, see Added).
 - `AccessLabels` gains the words said of instruments (`normal_range`,
   `warning_range`, `alarm_range`, `on`, `off`, `blinking`,
   `from_target`, `colon`): a host building it as a struct literal must

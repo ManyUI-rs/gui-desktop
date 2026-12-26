@@ -80,3 +80,9 @@ name = "instruments"
 # Fixed instrument screens in French and English, for the Orca VM test
 # (nix/); its test checks every instrument is drawn whole in the window.
 test = true
+
+[[example]]
+name = "form"
+# Two text entries a person types into (MUI-048), whose values the
+# application owns; its test types, edits and checks them headless.
+test = true

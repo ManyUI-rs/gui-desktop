@@ -99,6 +99,21 @@ pub(crate) fn caret(run: NodeId, value: &str, caret: u32) -> TextSelection {
     }
 }
 
+/// The caret at character `index` of the text run of `value`, in scalar
+/// values into it: what assistive technology's text selection there
+/// means (MUI-048 §5), the inverse of [`caret`]. An index past the end is
+/// the end; one inside a grapheme cluster longer than 255 bytes is inside
+/// that cluster, which the document's check refuses.
+pub(crate) fn caret_at(value: &str, index: usize) -> u32 {
+    let byte: usize = character_lengths(value)
+        .iter()
+        .take(index)
+        .map(|length| usize::from(*length))
+        .sum();
+    let before = value.get(..byte).unwrap_or(value);
+    u32::try_from(before.chars().count()).unwrap_or(u32::MAX)
+}
+
 /// The UTF-8 length of each character of `text`: of each grapheme
 /// cluster, as assistive technology moves by characters. AccessKit holds
 /// one byte per length: a cluster longer than 255 bytes is given as
@@ -164,5 +179,17 @@ mod tests {
     #[test]
     fn a_caret_past_the_end_is_at_the_end() {
         assert_eq!(character_index("ab", 9), 2);
+        assert_eq!(caret_at("ab", 9), 2);
+    }
+
+    #[test]
+    fn a_character_index_gives_back_the_caret_in_scalar_values() {
+        // An e with a combining acute, then x; beh with kasra, then meem.
+        for value in ["e\u{301}x", "بِم", "a.txt", ""] {
+            for caret in manyui_core::entry_boundaries(value) {
+                let index = character_index(value, caret);
+                assert_eq!(caret_at(value, index), caret, "{value:?} {caret}");
+            }
+        }
     }
 }

@@ -149,12 +149,26 @@ What the bridge gives AccessKit, from the document drawn
 - the screen's language (`Document::with_lang`, a BCP 47 tag) on every
   node (`Node::language`), and its base direction (`Document::with_dir`,
   left to right by default) on the window (`Node::text_direction`);
-- each text entry as a read-only `TextInput` (the window edits no entry
-  yet) holding one text run (`Role::TextRun`): the value, its characters
+- each text entry as a `TextInput`, editable unless disabled, holding
+  one text run (`Role::TextRun`): the value, its characters
   as grapheme clusters (`character_lengths`), the language, and the
   direction of the field by the first-strong rule, else the screen's
   base direction (UT-05). The caret is a collapsed text selection in
   that run. A masked field has no run: its content is never given.
+  An entry with an error is `invalid`.
+
+What assistive technology may ask of an editable text entry, each
+request going through the renderer like a key, so that the value stays
+the host's (MUI-048 §2, §5 "Desktop"):
+
+- `SetTextSelection`, collapsed and in the entry's run: move the caret
+  there (`AccessAction::SetCaret`, a `Target::Entry` press);
+- `ReplaceSelectedText`: insert the text at the caret
+  (`AccessAction::Insert`, a `TextEdit::Insert`);
+- `SetValue` is refused: the host owns the value, and a value set from
+  outside would skip its checks.
+
+A disabled entry and a masked field take none of them.
 
 What `accesskit_atspi_common` 0.21.2 passes on to AT-SPI:
 
@@ -171,10 +185,16 @@ What `accesskit_atspi_common` 0.21.2 passes on to AT-SPI:
   supported.
 - **No direction.** No text direction is exported, neither as an
   attribute nor as a state.
-- **Entries.** AT-SPI role "entry", state read-only (instead of enabled
-  and sensitive, as the adapter does for read-only nodes), interfaces
-  Text and EditableText; editing calls fail, as no edit action is
-  offered.
+- **Entries.** AT-SPI role "entry", states editable, enabled and
+  sensitive (read-only for a disabled entry), interfaces Text and
+  EditableText. `SetCaretOffset` of the Text interface moves the caret
+  (as `SetTextSelection`). The EditableText interface of 0.21.2 offers
+  only `SetTextContents`, which it sends as `SetValue`: the window
+  refuses it, so the call changes nothing even though the adapter
+  answers true. Typing, pasting and input methods reach the entry
+  through the keyboard as for anyone; `ReplaceSelectedText` comes from
+  adapters on other platforms. Not yet observed under Orca: the VM test
+  checks reading only.
 
 Speech follows the logical order of the text, which is right for
 right-to-left text and is also why a bidirectional override cannot

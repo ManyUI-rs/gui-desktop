@@ -11,6 +11,12 @@
 //! read. The window's clipboard is [`SystemClipboard`] (feature
 //! `clipboard`, on by default): Wayland's data-control protocol where the
 //! compositor offers it, else X11.
+//!
+//! Control+V in a focused text entry reads the clipboard's text
+//! ([`Clipboard::text`]) and pastes it as one insert (MUI-048 §4); it is
+//! read on that key only, and only for a text entry, whose value is
+//! public: never for a masked field, which takes no key (MUI-047), nor a
+//! private view, which a window never shows.
 
 use manyui_core::is_bidi_control;
 
@@ -27,6 +33,18 @@ pub trait Clipboard {
     ///
     /// When the platform did not take it.
     fn set_text(&mut self, text: &str) -> Result<(), ClipboardFailed>;
+
+    /// The clipboard's text, for a paste into the focused text entry
+    /// (MUI-048 §4), as the platform gives it: the controller turns its
+    /// line breaks into spaces and removes its other controls. By default
+    /// none: a clipboard that only copies.
+    ///
+    /// # Errors
+    ///
+    /// When the clipboard holds no text or the platform gives none.
+    fn text(&mut self) -> Result<String, ClipboardFailed> {
+        Err(ClipboardFailed)
+    }
 }
 
 /// Why nothing was copied. Never contains the text.
@@ -93,6 +111,19 @@ impl Clipboard for SystemClipboard {
         clipboard.set_text(text).map_err(|_| ClipboardFailed)?;
         self.open = Some(clipboard);
         Ok(())
+    }
+
+    fn text(&mut self) -> Result<String, ClipboardFailed> {
+        let mut clipboard = match self.open.take() {
+            Some(clipboard) => clipboard,
+            None => arboard::Clipboard::new().map_err(|_| ClipboardFailed)?,
+        };
+        // Kept open whatever the result: an empty clipboard is no lost
+        // connection, and on X11 dropping it would drop what this program
+        // copied.
+        let text = clipboard.get_text().map_err(|_| ClipboardFailed);
+        self.open = Some(clipboard);
+        text
     }
 }
 

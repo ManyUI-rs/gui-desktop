@@ -9,19 +9,30 @@
 //! The same keys as the text console and KMS: the arrows, Page Up and
 //! Down, Home and End move or scroll; Enter activates; Tab and Shift+Tab
 //! move between zones; Escape cancels; Control+C or Control+Q interrupts.
-//! Backspace, Left, Right and letters are the application's: the
-//! graphical controller does not take them ([`Key::raster`] is `None`).
+//! Backspace, Delete, Left, Right, Control+V and letters are the
+//! application's: the graphical controller does not take them
+//! ([`Key::raster`] is `None`).
+//!
+//! While a text entry has the focus (MUI-048 §4), the text a key types,
+//! from the keyboard layout ([`decode_text`], any script), is an insert,
+//! and Backspace, Delete, Left, Right, Home, End and Control+V are edits
+//! of that entry (see [`crate::Surface::key`]); Enter, Escape, Tab and the
+//! other keys keep their meaning. Outside an entry nothing changes: the
+//! text a key types is not used, and its letters stay [`Key::Letter`].
 //!
 //! A key the person did not mean for the screen shown never acts: key
 //! releases, keys sent while an input method composes, keys the platform
 //! synthesises on focus, and auto-repeats of any key that is not a
 //! navigation key (Enter held down never activates the next screen) are
-//! all dropped ([`KeyFilter`]).
+//! all dropped ([`KeyFilter`]). In a text entry, Backspace, Delete and the
+//! text typed repeat, as in any text field; Control+V does not.
 
+use manyui_core::{CaretMove, TextEdit};
 use manyui_raster::RasterKey;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
-/// What a key asks for.
+/// What a key asks for. More variants may come: match with a wildcard arm.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     /// Up arrow.
@@ -46,8 +57,14 @@ pub enum Key {
     NextZone,
     /// Shift+Tab: the previous zone.
     PreviousZone,
-    /// Backspace: the application's (zoom out, go up).
+    /// Backspace: the application's (zoom out, go up); in a text entry,
+    /// delete back.
     Back,
+    /// Delete: the application's; in a text entry, delete forward.
+    Delete,
+    /// Control+V: the application's; in a text entry, paste the
+    /// clipboard's text (MUI-048 §4).
+    Paste,
     /// Escape: leave the screen.
     Cancel,
     /// Control+C or Control+Q: leave the program.
@@ -60,7 +77,7 @@ pub enum Key {
 
 impl Key {
     /// The graphical controller's key, or `None` for a key left to the
-    /// application (Left, Right, Backspace, letters).
+    /// application (Left, Right, Backspace, Delete, Control+V, letters).
     #[must_use]
     pub fn raster(self) -> Option<RasterKey> {
         Some(match self {
@@ -75,7 +92,9 @@ impl Key {
             Key::PreviousZone => RasterKey::PreviousZone,
             Key::Cancel => RasterKey::Cancel,
             Key::Interrupt => RasterKey::Interrupt,
-            Key::Left | Key::Right | Key::Back | Key::Letter(_) => return None,
+            Key::Left | Key::Right | Key::Back | Key::Delete | Key::Paste | Key::Letter(_) => {
+                return None;
+            }
         })
     }
 
@@ -100,7 +119,8 @@ impl Key {
 
 /// Decode a pressed key with the modifiers held; `None` for keys that mean
 /// nothing on a screen (function keys, dead keys, digits, punctuation,
-/// space, any key with Alt or Super, any key with Control but C and Q).
+/// space, any key with Alt or Super, any key with Control but C, Q and
+/// V). What a key types in a text entry is [`decode_text`]'s.
 #[must_use]
 pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
     if modifiers.super_key() || modifiers.alt_key() {
@@ -111,6 +131,7 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
             WinitKey::Character(text) if matches!(text.as_str(), "c" | "C" | "q" | "Q") => {
                 Some(Key::Interrupt)
             }
+            WinitKey::Character(text) if matches!(text.as_str(), "v" | "V") => Some(Key::Paste),
             _ => None,
         };
     }
@@ -128,6 +149,7 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
             NamedKey::Tab if modifiers.shift_key() => Key::PreviousZone,
             NamedKey::Tab => Key::NextZone,
             NamedKey::Backspace => Key::Back,
+            NamedKey::Delete => Key::Delete,
             NamedKey::Escape => Key::Cancel,
             _ => return None,
         }),
@@ -142,11 +164,39 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
     }
 }
 
+/// The text a pressed key types, from the keyboard layout (`winit`'s
+/// `KeyEvent::text`, which xkb gives on Wayland and X11): any script,
+/// dead keys and compose already committed. `None` with Control, Alt or
+/// Super held (a shortcut types nothing; AltGr is none of them), and for
+/// text holding a control character: Enter, Tab, Backspace, Delete and
+/// Escape type controls, and are keys ([`decode`]). Only a focused text
+/// entry takes it (MUI-048 §4).
+#[must_use]
+pub fn decode_text(text: Option<&str>, modifiers: ModifiersState) -> Option<String> {
+    if modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+        return None;
+    }
+    text.filter(|text| is_typed(text)).map(str::to_owned)
+}
+
+/// Whether `text` is what a key types into a field: not empty, and no
+/// control character, a line break included.
+fn is_typed(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control)
+}
+
 /// One key event of the window, as the platform reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Its `Debug` form says whether the key typed text, never the text: a
+/// key typed while a masked field is on screen may be part of a secret
+/// (MUI-047, MUI-018).
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyEvent {
     /// The decoded key ([`decode`]); `None` for a key that means nothing.
     pub key: Option<Key>,
+    /// The text it typed ([`decode_text`]), which only a focused text
+    /// entry takes; `None` for none.
+    pub text: Option<String>,
     /// Pressed (`true`) or released.
     pub pressed: bool,
     /// An auto-repeat of a key held down.
@@ -154,6 +204,30 @@ pub struct KeyEvent {
     /// Sent by the platform, not typed: keys held when the window gained
     /// focus.
     pub synthetic: bool,
+}
+
+impl std::fmt::Debug for KeyEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyEvent")
+            .field("key", &self.key)
+            .field("typed", &self.text.is_some())
+            .field("pressed", &self.pressed)
+            .field("repeat", &self.repeat)
+            .field("synthetic", &self.synthetic)
+            .finish()
+    }
+}
+
+/// What a key does in the focused text entry (MUI-048 §4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EntryKey {
+    /// An edit of the entry.
+    Edit(TextEdit),
+    /// Paste the clipboard's text, as one insert.
+    Paste,
+    /// Nothing, and never the application's: a letter whose text an input
+    /// method takes, or a repeated Control+V.
+    Nothing,
 }
 
 /// Drops the keys the person did not mean for the screen shown (MUI-022).
@@ -185,12 +259,44 @@ impl KeyFilter {
     /// during composition, or the auto-repeat of a key that is not a
     /// navigation key.
     #[must_use]
-    pub fn accept(&self, event: KeyEvent) -> Option<Key> {
+    pub fn accept(&self, event: &KeyEvent) -> Option<Key> {
         if !event.pressed || event.synthetic || self.composing {
             return None;
         }
         let key = event.key?;
         (!event.repeat || key.repeats()).then_some(key)
+    }
+
+    /// What `event` does while a text entry has the focus (MUI-048 §4),
+    /// or `None` for a key that keeps its meaning there ([`Self::accept`]:
+    /// Enter, Escape, Tab, Up, Down, Page Up and Down, Control+C and Q).
+    /// The text a key typed is one insert; Backspace and Delete delete;
+    /// Left, Right, Home and End move the caret; Control+V pastes. Never
+    /// a release, a synthetic key or a key during composition, whose text
+    /// the input method commits; text, Backspace, Delete and the caret
+    /// keys repeat, Control+V does not.
+    pub(crate) fn accept_edit(&self, event: &KeyEvent) -> Option<EntryKey> {
+        if !event.pressed || event.synthetic || self.composing {
+            return None;
+        }
+        // Checked again: a host may build its events itself.
+        if let Some(text) = event.text.as_deref().filter(|text| is_typed(text)) {
+            return Some(EntryKey::Edit(TextEdit::Insert(text.to_owned())));
+        }
+        let edit = match event.key? {
+            Key::Back => TextEdit::Backspace,
+            Key::Delete => TextEdit::Delete,
+            Key::Left => TextEdit::Caret(CaretMove::Left),
+            Key::Right => TextEdit::Caret(CaretMove::Right),
+            Key::Home => TextEdit::Caret(CaretMove::Home),
+            Key::End => TextEdit::Caret(CaretMove::End),
+            Key::Paste if !event.repeat => return Some(EntryKey::Paste),
+            // A letter in an entry is text, never a shortcut of the
+            // application's, even when an input method takes its text.
+            Key::Paste | Key::Letter(_) => return Some(EntryKey::Nothing),
+            _ => return None,
+        };
+        Some(EntryKey::Edit(edit))
     }
 
     /// Forget any composition, after the window lost focus.
@@ -227,6 +333,7 @@ mod tests {
             (NamedKey::Enter, Key::Activate),
             (NamedKey::Tab, Key::NextZone),
             (NamedKey::Backspace, Key::Back),
+            (NamedKey::Delete, Key::Delete),
             (NamedKey::Escape, Key::Cancel),
         ];
         for (winit, key) in table {
@@ -252,6 +359,11 @@ mod tests {
             );
         }
         assert_eq!(decode(&text("s"), ModifiersState::CONTROL), None);
+        for letter in ["v", "V"] {
+            let paste = decode(&text(letter), ModifiersState::CONTROL);
+            assert_eq!(paste, Some(Key::Paste));
+        }
+        assert_eq!(decode(&text("v"), NONE), Some(Key::Letter('v')));
         assert_eq!(
             decode(&named(NamedKey::Enter), ModifiersState::CONTROL),
             None
@@ -282,7 +394,14 @@ mod tests {
         assert_eq!(Key::PreviousZone.raster(), Some(RasterKey::PreviousZone));
         assert_eq!(Key::Cancel.raster(), Some(RasterKey::Cancel));
         assert_eq!(Key::Interrupt.raster(), Some(RasterKey::Interrupt));
-        for key in [Key::Left, Key::Right, Key::Back, Key::Letter('t')] {
+        for key in [
+            Key::Left,
+            Key::Right,
+            Key::Back,
+            Key::Delete,
+            Key::Paste,
+            Key::Letter('t'),
+        ] {
             assert_eq!(key.raster(), None);
         }
     }
@@ -290,6 +409,7 @@ mod tests {
     fn event(key: Key, repeat: bool) -> KeyEvent {
         KeyEvent {
             key: Some(key),
+            text: None,
             pressed: true,
             repeat,
             synthetic: false,
@@ -300,7 +420,7 @@ mod tests {
     fn a_held_enter_never_activates_again_but_arrows_repeat() {
         let filter = KeyFilter::new();
         assert_eq!(
-            filter.accept(event(Key::Activate, false)),
+            filter.accept(&event(Key::Activate, false)),
             Some(Key::Activate)
         );
         for key in [
@@ -310,10 +430,10 @@ mod tests {
             Key::Back,
             Key::Letter('r'),
         ] {
-            assert_eq!(filter.accept(event(key, true)), None, "{key:?}");
+            assert_eq!(filter.accept(&event(key, true)), None, "{key:?}");
         }
         for key in [Key::Down, Key::PageDown, Key::NextZone, Key::Right] {
-            assert_eq!(filter.accept(event(key, true)), Some(key));
+            assert_eq!(filter.accept(&event(key, true)), Some(key));
         }
     }
 
@@ -322,22 +442,159 @@ mod tests {
         let mut filter = KeyFilter::new();
         let mut released = event(Key::Activate, false);
         released.pressed = false;
-        assert_eq!(filter.accept(released), None);
+        assert_eq!(filter.accept(&released), None);
         let mut synthetic = event(Key::Activate, false);
         synthetic.synthetic = true;
-        assert_eq!(filter.accept(synthetic), None);
+        assert_eq!(filter.accept(&synthetic), None);
         filter.set_composing(true);
         assert!(filter.composing());
-        assert_eq!(filter.accept(event(Key::Activate, false)), None);
-        assert_eq!(filter.accept(event(Key::Down, false)), None);
+        assert_eq!(filter.accept(&event(Key::Activate, false)), None);
+        assert_eq!(filter.accept(&event(Key::Down, false)), None);
         filter.reset();
-        assert_eq!(filter.accept(event(Key::Down, false)), Some(Key::Down));
+        assert_eq!(filter.accept(&event(Key::Down, false)), Some(Key::Down));
         let unmapped = KeyEvent {
             key: None,
+            text: None,
             pressed: true,
             repeat: false,
             synthetic: false,
         };
-        assert_eq!(filter.accept(unmapped), None);
+        assert_eq!(filter.accept(&unmapped), None);
+    }
+
+    #[test]
+    fn a_key_types_text_in_any_script_without_a_shortcut_modifier() {
+        // Latin with an accent, Greek, Cyrillic, Arabic, Hebrew, a digit, a
+        // space and a cluster that a dead key composed.
+        for written in ["s", "é", "λ", "ж", "ب", "ש", "1", " ", "e\u{301}"] {
+            assert_eq!(
+                decode_text(Some(written), NONE),
+                Some(written.to_owned()),
+                "{written:?}"
+            );
+            assert_eq!(
+                decode_text(Some(written), ModifiersState::SHIFT),
+                Some(written.to_owned())
+            );
+        }
+        // A shortcut types nothing.
+        for modifiers in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert_eq!(decode_text(Some("a"), modifiers), None, "{modifiers:?}");
+        }
+        // Enter, Tab, Backspace, Delete and Escape type controls: keys only.
+        for written in ["\r", "\n", "\t", "\u{8}", "\u{7f}", "\u{1b}", ""] {
+            assert_eq!(decode_text(Some(written), NONE), None, "{written:?}");
+        }
+        assert_eq!(decode_text(None, NONE), None);
+    }
+
+    fn typed(text: &str) -> KeyEvent {
+        KeyEvent {
+            key: decode(&WinitKey::Character(text.into()), NONE),
+            text: decode_text(Some(text), NONE),
+            pressed: true,
+            repeat: false,
+            synthetic: false,
+        }
+    }
+
+    fn insert(text: &str) -> Option<EntryKey> {
+        Some(EntryKey::Edit(TextEdit::Insert(text.into())))
+    }
+
+    #[test]
+    fn in_a_text_entry_text_is_an_insert_and_edit_keys_edit() {
+        let filter = KeyFilter::new();
+        for text in ["a", "S", "é", "ж", "ש", "1", " "] {
+            assert_eq!(filter.accept_edit(&typed(text)), insert(text));
+        }
+        let edits = [
+            (Key::Back, TextEdit::Backspace),
+            (Key::Delete, TextEdit::Delete),
+            (Key::Left, TextEdit::Caret(CaretMove::Left)),
+            (Key::Right, TextEdit::Caret(CaretMove::Right)),
+            (Key::Home, TextEdit::Caret(CaretMove::Home)),
+            (Key::End, TextEdit::Caret(CaretMove::End)),
+        ];
+        for (key, edit) in edits {
+            assert_eq!(
+                filter.accept_edit(&event(key, false)),
+                Some(EntryKey::Edit(edit.clone()))
+            );
+            // Held down, they repeat, as in any text field.
+            assert_eq!(
+                filter.accept_edit(&event(key, true)),
+                Some(EntryKey::Edit(edit))
+            );
+        }
+        let mut held = typed("x");
+        held.repeat = true;
+        assert_eq!(filter.accept_edit(&held), insert("x"));
+        assert_eq!(
+            filter.accept_edit(&event(Key::Paste, false)),
+            Some(EntryKey::Paste)
+        );
+        assert_eq!(
+            filter.accept_edit(&event(Key::Paste, true)),
+            Some(EntryKey::Nothing)
+        );
+        // A letter whose text went to an input method is nothing, never
+        // the application's.
+        assert_eq!(
+            filter.accept_edit(&event(Key::Letter('r'), false)),
+            Some(EntryKey::Nothing)
+        );
+    }
+
+    #[test]
+    fn in_a_text_entry_enter_escape_tab_and_interrupt_keep_their_meaning() {
+        let filter = KeyFilter::new();
+        for key in [
+            Key::Activate,
+            Key::Cancel,
+            Key::NextZone,
+            Key::PreviousZone,
+            Key::Up,
+            Key::Down,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Interrupt,
+        ] {
+            assert_eq!(filter.accept_edit(&event(key, false)), None, "{key:?}");
+            assert_eq!(filter.accept(&event(key, false)), Some(key));
+        }
+        // Enter types a control: never an insert, whatever a host passes.
+        let mut enter = event(Key::Activate, false);
+        enter.text = Some("\r".into());
+        assert_eq!(filter.accept_edit(&enter), None);
+    }
+
+    #[test]
+    fn no_edit_from_a_release_a_synthetic_key_or_composition() {
+        let mut filter = KeyFilter::new();
+        let mut released = typed("a");
+        released.pressed = false;
+        assert_eq!(filter.accept_edit(&released), None);
+        let mut synthetic = typed("a");
+        synthetic.synthetic = true;
+        assert_eq!(filter.accept_edit(&synthetic), None);
+        // The input method commits what it composes (Ime::Commit).
+        filter.set_composing(true);
+        assert_eq!(filter.accept_edit(&typed("a")), None);
+        assert_eq!(filter.accept_edit(&event(Key::Back, false)), None);
+        filter.set_composing(false);
+        assert_eq!(filter.accept_edit(&typed("a")), insert("a"));
+    }
+
+    #[test]
+    fn the_debug_form_never_holds_the_text_typed() {
+        // A key typed while a masked field is shown (MUI-047).
+        let text = format!("{:?}", typed("é"));
+        assert!(!text.contains('é'), "{text}");
+        assert!(text.contains("typed: true"), "{text}");
     }
 }

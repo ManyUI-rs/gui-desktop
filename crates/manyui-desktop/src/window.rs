@@ -15,6 +15,19 @@
 //! the tree of each presented frame is given after its present, and the
 //! actions asked come back through the event loop to
 //! [`Surface::access_action`].
+//!
+//! Text entries (MUI-048 §5): the text a key types comes from the keyboard
+//! layout, which xkb gives `winit` on Wayland and X11 (`KeyEvent::text`,
+//! dead keys and compose already committed), and an input method's
+//! committed text from `Ime::Commit`. An input method is allowed only
+//! while an entry has the focus (`Window::set_ime_allowed`), its purpose
+//! normal (an entry is never a secret), and its candidates are put by the
+//! entry's box (`Window::set_ime_cursor_area`). A key and a commit are
+//! never both given for one key press: `winit`'s X11 backend gives an
+//! XIM's text either as a key event or, while it composes, as a commit,
+//! and on Wayland a key the input method passes on is a key event only.
+//! While it composes, keys are dropped and only the committed text is an
+//! edit.
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -23,14 +36,14 @@ use std::time::{Duration, Instant};
 use manyui_core::Labels;
 use manyui_raster::{MissingGlyphs, PixelRect};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
-use winit::window::{Window, WindowId};
+use winit::window::{ImePurpose, Window, WindowId};
 
 use crate::access::{AccessBridge, AccessLabels};
-use crate::keys::{decode, KeyEvent};
+use crate::keys::{decode, decode_text, KeyEvent};
 use crate::pen::{PenEvent, PenInput, Shown as ShownAreas};
 use crate::surface::{
     DrawError, Input, PlatformError, PresentError, PresentTarget, Presented, Surface,
@@ -192,6 +205,8 @@ pub fn run(options: WindowOptions, app: impl Application) -> Result<(), RunError
         failures: 0,
         error: None,
         pen: None,
+        ime_allowed: false,
+        ime_area: None,
     };
     event_loop
         .run_app(&mut handler)
@@ -262,6 +277,10 @@ struct Handler<A> {
     /// Tablet input, on Wayland when the compositor offers it. Dropped
     /// before winit's connection closes.
     pen: Option<PenInput>,
+    /// An input method is allowed: a text entry has the focus.
+    ime_allowed: bool,
+    /// Where the input method was last told the focused entry's box is.
+    ime_area: Option<PixelRect>,
 }
 
 impl<A: Application> Handler<A> {
@@ -308,10 +327,45 @@ impl<A: Application> Handler<A> {
             event_loop.exit();
             return;
         }
+        self.sync_ime();
         if self.surface.needs_redraw() {
             if let Some(shown) = &self.window {
                 shown.window.request_redraw();
             }
+        }
+    }
+
+    /// Allow an input method only while a text entry has the focus
+    /// (MUI-048 §5): it never takes the keys of a list or a shortcut, nor
+    /// a key typed while a masked field is on screen (MUI-047). Its
+    /// candidates go by the entry's box, as the frame on screen drew it.
+    fn sync_ime(&mut self) {
+        let Some(shown) = &self.window else {
+            return;
+        };
+        let allowed = self.surface.focused_entry().is_some();
+        if allowed != self.ime_allowed {
+            if allowed {
+                // A text entry's value is public, never a secret (MUI-048
+                // §2): no password purpose.
+                shown.window.set_ime_purpose(ImePurpose::Normal);
+            }
+            shown.window.set_ime_allowed(allowed);
+            self.ime_allowed = allowed;
+            self.ime_area = None;
+        }
+        let area = if allowed {
+            self.surface.focused_entry_rect()
+        } else {
+            None
+        };
+        if area != self.ime_area {
+            if let Some(rect) = area {
+                let position = PhysicalPosition::new(rect.x, rect.y);
+                let size = PhysicalSize::new(rect.width, rect.height);
+                shown.window.set_ime_cursor_area(position, size);
+            }
+            self.ime_area = area;
         }
     }
 
@@ -348,7 +402,12 @@ impl<A: Application> Handler<A> {
                 self.publish();
             }
             if presented == Ok(Presented::Frame) {
-                queued = self.surface.run_queued();
+                // A key held while edits were in flight, now answered,
+                // then an action of assistive technology.
+                queued = self.surface.release_held();
+                if queued == Input::Ignored {
+                    queued = self.surface.run_queued();
+                }
             }
         }
         if control == Control::Continue && queued != Input::Ignored {
@@ -448,10 +507,21 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
                 self.after(event_loop, Control::Continue);
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::Ime(ime) => {
-                let composing = matches!(&ime, Ime::Preedit(text, _) if !text.is_empty());
-                self.surface.set_composing(composing);
-            }
+            // TODO(MUI-048 §4 "Input methods", §5 "Desktop"): draw the
+            // text being composed at the caret, underlined, with its
+            // cursor converted from bytes to scalar values, once
+            // manyui-raster takes it as a draw-time parameter; 93ccd4f
+            // does not ("not drawn in this version"). Until then only the
+            // input method's own window shows it, and it never reaches
+            // the document or an intent.
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Preedit(text, _) => self.surface.set_composing(!text.is_empty()),
+                Ime::Commit(text) => {
+                    let input = self.surface.commit(&text);
+                    self.input(event_loop, input);
+                }
+                Ime::Enabled | Ime::Disabled => self.surface.set_composing(false),
+            },
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
@@ -459,6 +529,7 @@ impl<A: Application> ApplicationHandler<accesskit_winit::Event> for Handler<A> {
             } => {
                 let input = self.surface.key(KeyEvent {
                     key: decode(&event.logical_key, self.modifiers),
+                    text: decode_text(event.text.as_deref(), self.modifiers),
                     pressed: event.state == ElementState::Pressed,
                     repeat: event.repeat,
                     synthetic: is_synthetic,
