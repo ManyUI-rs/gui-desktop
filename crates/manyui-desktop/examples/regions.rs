@@ -21,8 +21,8 @@
 use std::process::ExitCode;
 
 use manyui_desktop::manyui_core::{
-    Align, Column, Document, DocumentError, EntryIntent, ItemAction, Labels, RegionRole,
-    SplitHint, SplitIntent, TableRow, Widget,
+    Align, Column, Document, DocumentError, EntryIntent, ItemAction, Labels, RegionRole, SplitHint,
+    SplitIntent, TableRow, Widget,
 };
 use manyui_desktop::{run, Application, Control, Input, Surface, WindowOptions};
 
