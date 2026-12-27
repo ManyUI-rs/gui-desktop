@@ -171,7 +171,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `manyui-raster` pinned at `fa7926b` (branch `layout-regions`): layout
+- `manyui-raster` pinned at `cb31f34` (branch `layout-regions`): layout
   regions arranged side by side and one at a time, splitters and
   `SplitIntent`, F6, landmarks (MUI-070 step 4). `manyui-core` and
   `manyui-gate` stay at `manyui-rs` `main` `8249789`; `Cargo.lock`
