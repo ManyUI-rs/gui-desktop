@@ -18,9 +18,9 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "e9747c556c7854866c9725b2eb3d59aafc6ee8b9" }
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "7a48de2400e8b606a7767741ae76043a4c485694" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "7a48de2400e8b606a7767741ae76043a4c485694" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "6919eca69df7ab3618c1f790db71d426a493f04e" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "8249789084ca108f4f70259818aaa4f018e1adf7" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "8249789084ca108f4f70259818aaa4f018e1adf7" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 # MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor.

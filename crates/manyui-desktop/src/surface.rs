@@ -1047,9 +1047,13 @@ impl Surface {
     /// (see the `commands` module): only on the frame presented and the
     /// focus drawn; a key held down acts once, since no auto-repeat names
     /// a command (IA-15), and a second press gives nothing until the next
-    /// revision (MK-12a); held while edits are in flight, and in a text
-    /// entry only Primary, Alt or a function key alone (MK-17). A command
-    /// key it refuses gives [`Input::Ignored`] and a redraw.
+    /// revision (MK-12a); held while edits are in flight. Which keys the
+    /// screen binds is the core's rule (`ShortcutBindings`, MK-16a): the
+    /// screen's, not only the focused widget's, and in a text entry only
+    /// an action's key with Primary, Alt or a function key alone (MK-17),
+    /// every other key, an item command's with Control or Alt included,
+    /// falling to the entry. A command key the renderer refuses gives
+    /// [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
         let edit = if self.entry.is_some() {
             self.keys.accept_edit(&event)
@@ -1072,6 +1076,12 @@ impl Surface {
             if !interrupt || self.copies(command) {
                 if let Some(input) = self.command_key(command) {
                     return input;
+                }
+                // Control+C where it is Copy but the screen binds it to
+                // nothing, as in a text entry, whose own copy it is
+                // (SC-09), is still never Interrupt (SC-06).
+                if interrupt {
+                    return Input::Ignored;
                 }
             }
         }

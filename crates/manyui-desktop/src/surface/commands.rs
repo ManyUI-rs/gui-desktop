@@ -13,11 +13,21 @@
 //! platform ([`Platform::key_platform`]). What stays the window's, as only
 //! it knows the keys:
 //!
-//! - which keys name a command at all ([`binds`]): a key the screen shown
-//!   binds to nothing keeps the meaning [`crate::keys::decode`] gives it,
-//!   such as Delete for the application or a letter for the list (MK-16);
+//! - which keys name a command at all ([`binds`]), with the core's rule
+//!   (`manyui_core::ShortcutBindings`, through
+//!   `manyui_raster::shortcut_bindings` with the renderer's platform,
+//!   MK-16a) and the focus of the state keys act on: the screen's keys,
+//!   not only the focused widget's, so that a key another widget binds
+//!   gives nothing rather than another meaning; never a letter or digit
+//!   alone of a standard command the row menu does not list (IA-13); in a
+//!   text entry, only an action's key that acts there, every other key
+//!   falling to the entry (MK-16, MK-17); nothing on a screen where no
+//!   command acts (MK-06). A key the screen shown binds to nothing keeps
+//!   the meaning [`crate::keys::decode`] gives it, such as Delete for the
+//!   application or a letter for the list;
 //! - on a screen that declares Copy, the platform's Copy key is Copy and
-//!   never Interrupt (SC-06); Ctrl+Q always interrupts;
+//!   never Interrupt (SC-06), and nothing where the screen does not bind
+//!   it, in a text entry; Ctrl+Q always interrupts;
 //! - nothing while an input method composes (MK-17);
 //! - nothing while the row menu is open, whose keys are its own (CM-17):
 //!   the key is not sent at all, since the renderer would count it as a
@@ -33,10 +43,9 @@
 //!
 //! - a key the platform does not receive (`manyui_raster::receivable`: on
 //!   macOS Cmd+H, Cmd+M, and Option with a letter or digit, MK-12);
-//! - any command on a screen holding a secret entry or a slot (MK-06), a
-//!   letter or digit alone the core refuses on this screen (IA-13), and in
-//!   a text entry anything but an action's key with Primary or Alt, or on
-//!   a function key alone (MK-17);
+//! - a letter or digit alone the core refuses on this screen, beside
+//!   literal or untrusted text (IA-13), and a key bound on another widget
+//!   than the focused one;
 //! - a second outcome on one revision, a menu entry chosen included: once
 //!   one is given, further presses give nothing until a new revision, or,
 //!   without revisions, another document, is shown (MK-12a). A key held
@@ -53,8 +62,8 @@
 //! answered ([`Surface::release_held`], MK-03). Select all gives nothing
 //! until MUI-069.
 
-use manyui_core::{has_menus, Document, Shortcut, StandardCommand};
-use manyui_raster::{receivable, standard_key, KeyPlatform, RasterKey, Target};
+use manyui_core::{has_menus, Document, Shortcut, ShortcutFocus, StandardCommand};
+use manyui_raster::{receivable, shortcut_bindings, standard_key, KeyPlatform, RasterKey, Target};
 
 use super::{Input, Surface};
 use crate::access::Commands;
@@ -119,20 +128,29 @@ impl Surface {
         key.map_or(Input::Ignored, |key| self.handle(key))
     }
 
-    /// The mouse's Back or Forward button (MUI-068 SC-05): Back's or
-    /// Forward's intent (`ItemAction::Back`, `ItemAction::Forward`) on
+    /// The mouse's Back or Forward button (MUI-068 SC-05, SC-09a): Back's
+    /// or Forward's intent (`ItemAction::Back`, `ItemAction::Forward`) on
     /// the focused tree, table or tiles that declares it, else on the one
-    /// widget of the screen that does, whatever has the focus, a text entry
-    /// included (SC-09). Under the guards of a shortcut (see
-    /// [`Self::key`]), and never while an input method composes or the row
-    /// menu is open. Any other command, and a command no widget declares,
-    /// is [`Input::Ignored`].
+    /// widget of the body that does, whatever has the focus, a text entry
+    /// included (SC-09), as the core routes it
+    /// (`manyui_core::route_standard`, in the renderer). Under the guards
+    /// of a shortcut (see [`Self::key`]), and never while an input method
+    /// composes or the row menu is open. Any other command, and a command
+    /// no tree, table or tiles of the body declares, or on a screen where
+    /// no command acts, is [`Input::Ignored`].
     pub fn standard_button(&mut self, command: StandardCommand) -> Input {
-        let arrow = matches!(command, StandardCommand::Back | StandardCommand::Forward);
-        let declared = self
-            .document()
-            .is_some_and(|document| declares(document, command));
-        if !arrow || !declared || self.menu || self.keys.composing() {
+        // A button no widget of the body declares never reaches the gate:
+        // the renderer would give nothing, but the gate would count it as
+        // a key taken, so that the next action waits for a redraw, and
+        // while edits are in flight the renderer would hold it in place of
+        // a held Enter or shortcut (MK-03). Whether one declares it is the
+        // core's, as for Alt+Left and Alt+Right, whatever has the focus.
+        let Some(document) = self.document() else {
+            return Input::Ignored;
+        };
+        let bindings = shortcut_bindings(document, self.platform.key_platform());
+        let declared = bindings.binds_standard(ShortcutFocus::Elsewhere, command);
+        if !declared || self.menu || self.keys.composing() {
             return Input::Ignored;
         }
         self.queued = None;
@@ -159,7 +177,7 @@ impl Surface {
                 self.clicks.reset();
                 return Some(self.handle(RasterKey::Menu));
             }
-            _ if !binds(document, command, self.platform.key_platform()) => return None,
+            _ if !self.screen_binds(command) => return None,
             // Every key is the open menu's (CM-17).
             _ if self.menu => return Some(Input::Ignored),
             CommandKey::Shortcut(shortcut) => RasterKey::Shortcut(shortcut),
@@ -168,6 +186,32 @@ impl Surface {
         self.queued = None;
         self.clicks.reset();
         Some(self.route(key))
+    }
+
+    /// Whether the screen shown binds `command` with the focus of the
+    /// state keys act on, on this surface's platform ([`binds`]).
+    fn screen_binds(&self, command: CommandKey) -> bool {
+        let platform = self.platform.key_platform();
+        self.document()
+            .is_some_and(|document| binds(document, self.shortcut_focus(), command, platform))
+    }
+
+    /// Where the focus is in the state keys act on, as the core reads it
+    /// for the bindings: the focused text entry, else the focused row or
+    /// tile, else elsewhere. Only whether a text entry has the focus
+    /// changes what the screen binds; the renderer routes a key with its
+    /// own focus.
+    fn shortcut_focus(&self) -> ShortcutFocus<'_> {
+        if self.entry.is_some() {
+            return ShortcutFocus::Entry;
+        }
+        match self.focused_item() {
+            Some((widget, item)) => ShortcutFocus::Collection {
+                widget,
+                item: Some(item),
+            },
+            None => ShortcutFocus::Elsewhere,
+        }
     }
 
     /// Whether `command` is the platform's Copy key on a screen that
@@ -192,38 +236,34 @@ impl Surface {
     }
 }
 
-/// Whether `document` binds `command` (MUI-068 MK-16): an action's
-/// shortcut, an item command's, the host's key or `platform`'s of a
-/// standard command it declares (SC-05), or the platform's key of Back or
-/// Forward on a widget that declares it.
-fn binds(document: &Document, command: CommandKey, platform: KeyPlatform) -> bool {
+/// Whether `document` binds `command` with the focus at `focus`, on
+/// `platform` (MUI-068 MK-16, MK-16a): the core's rule
+/// (`manyui_core::ShortcutBindings`) with the renderer's keys of the
+/// standard commands (`manyui_raster::shortcut_bindings`). A key of the
+/// shortcut vocabulary: an action's, an item command's, the host's key or
+/// `platform`'s of a standard command declared, of the whole screen; in a
+/// text entry, only an action's key that acts there. Back's and Forward's
+/// own keys: once a tree, table or tiles of the body declares the
+/// command, whichever widget has the focus, never in a text entry. None
+/// on a screen where no command acts, and never the menu key, which the
+/// surface checks itself.
+pub(super) fn binds(
+    document: &Document,
+    focus: ShortcutFocus<'_>,
+    command: CommandKey,
+    platform: KeyPlatform,
+) -> bool {
+    let bindings = shortcut_bindings(document, platform);
     match command {
-        CommandKey::Shortcut(shortcut) => {
-            let action = document
-                .shortcuts()
-                .iter()
-                .any(|(_, bound)| *bound == shortcut);
-            let item = document
-                .item_command_marks()
-                .iter()
-                .flat_map(|(_, commands)| commands)
-                .any(|command| command.shortcut == Some(shortcut));
-            let standard = document
-                .standard_command_marks()
-                .iter()
-                .flat_map(|(_, declarations)| declarations)
-                .any(|declared| {
-                    declared.shortcut == Some(shortcut)
-                        || standard_key(platform, declared.command) == Some(shortcut)
-                });
-            action || item || standard
-        }
-        CommandKey::Standard(command) => declares(document, command),
+        CommandKey::Shortcut(shortcut) => bindings.binds(focus, &shortcut),
+        CommandKey::Standard(command) => bindings.binds_standard(focus, command),
         _ => false,
     }
 }
 
-/// Whether a widget of `document` declares the standard command `command`.
+/// Whether a widget of `document` declares the standard command
+/// `command`: for Copy, where Ctrl+C is never Interrupt (SC-06), on the
+/// screen whatever has the focus.
 fn declares(document: &Document, command: StandardCommand) -> bool {
     document
         .standard_command_marks()

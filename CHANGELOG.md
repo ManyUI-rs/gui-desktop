@@ -133,6 +133,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Which keys a screen binds is the core's rule (MUI-068 MK-16, MK-16a):
+  `manyui_core::ShortcutBindings`, through `manyui_raster::shortcut_bindings`
+  with the renderer's platform, with the focus of the state keys act on.
+  The window's own screen-wide matching of the declarations is gone.
+  Three keys change, on purpose: a letter alone that the host gives Back,
+  Forward or Undo, which never acts since the row menu does not list them
+  (IA-13), is no longer swallowed and keeps its meaning (`Input::Key`);
+  a screen holding a slot binds nothing (MK-06), though the window
+  refuses to show one anyway; and in a text entry, an item command's or
+  a standard command's key with Ctrl or Alt, Alt+Left and Alt+Right
+  included, is no longer sent to the renderer, which refused it there,
+  but falls to the entry, as in `manyui-tui`, so that it no longer
+  counts as a key taken and the next action needs no redraw first
+  (MK-16, MK-17, SC-09). Ctrl+C in a text entry on a screen that
+  declares Copy still gives nothing, never Interrupt (SC-06). Elsewhere,
+  Alt+Left and Alt+Right are bound for the whole screen once a tree,
+  table or tiles of the body declares Back or Forward; the renderer now
+  routes them, and the mouse's buttons, with the core's `route_standard`
+  (SC-09a). The mouse's Back or Forward button is still not sent at all
+  where no tree, table or tiles of the body declares the command, now
+  as the core's bindings say, so that it never counts as a key taken nor
+  replaces a key held while edits are in flight.
+- `manyui-raster` pinned at `6919eca` (branch `core-key-helpers`), and
+  `manyui-core` and `manyui-gate` at `manyui-rs` `main` `8249789`, the
+  revision raster uses (one `manyui-core` per build): `route_standard`,
+  `StandardSource`, `ShortcutBindings` in the core, and
+  `shortcut_bindings`, `RasterController::binds` and
+  `RasterController::binds_standard` in raster. Nothing drawn changes.
 - **Breaking.** `KeyEvent` has a `command` field, the command key the
   key names (`decode_command`, `None` for none); `Input` has a
   `Command` variant and `AccessAction` a `ShowContextMenu` variant.

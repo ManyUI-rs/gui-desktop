@@ -14,14 +14,15 @@
 
 use manyui_core::{
     Align, Choice, Column, CommandName, CommandTarget, ItemAction, ItemCommand, Shortcut,
-    ShortcutKey, StandardCommand, StandardDecl, TableRow,
+    ShortcutFocus, ShortcutKey, StandardCommand, StandardDecl, TableRow,
 };
 use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use super::collection_tests::shown;
+use super::commands::binds;
 use super::tests::{frame, Memory};
 use super::*;
-use crate::keys::{decode, decode_command, decode_text};
+use crate::keys::{decode, decode_command, decode_text, CommandKey};
 
 const NONE: ModifiersState = ModifiersState::empty();
 const CTRL: ModifiersState = ModifiersState::CONTROL;
@@ -35,6 +36,8 @@ const F2: Shortcut = Shortcut::new(ShortcutKey::F(2));
 const F5: Shortcut = Shortcut::new(ShortcutKey::F(5));
 const CTRL_R: Shortcut = Shortcut::new(ShortcutKey::Letter('r')).with_primary();
 const CTRL_S: Shortcut = Shortcut::new(ShortcutKey::Letter('s')).with_primary();
+const CTRL_D: Shortcut = Shortcut::new(ShortcutKey::Letter('d')).with_primary();
+const ALT_P: Shortcut = Shortcut::new(ShortcutKey::Letter('p')).with_alt();
 
 /// A place on the keyboard that is no letter, digit or bracket.
 const NOWHERE: PhysicalKey = PhysicalKey::Code(KeyCode::Space);
@@ -602,4 +605,155 @@ fn show_context_menu_opens_the_menu_of_a_row_with_commands() {
     let (mut surface, _) = shown(plain());
     let input = surface.access_action("item:files/b", AccessAction::ShowContextMenu);
     assert_eq!(input, Input::Ignored);
+}
+
+/// MUI-068 MK-16, MK-16a, IA-13: a letter alone that the host gives Back,
+/// Forward or Undo never acts, since the row menu does not list them
+/// (IA-13, condition 4), so the screen does not bind it: the letter keeps
+/// its meaning, the application's, rather than being swallowed. Paste's,
+/// which the row menu lists, is bound and acts.
+#[test]
+fn a_bare_letter_of_back_forward_or_undo_keeps_its_meaning() {
+    let keyed = |command, letter| StandardDecl {
+        command,
+        enabled: true,
+        shortcut: Some(Shortcut::new(ShortcutKey::Letter(letter))),
+    };
+    let standards = vec![
+        keyed(StandardCommand::Back, 'h'),
+        keyed(StandardCommand::Forward, 'l'),
+        keyed(StandardCommand::Undo, 'u'),
+        keyed(StandardCommand::Paste, 'p'),
+    ];
+    let rows = ["a".to_owned(), "b".to_owned()];
+    let root = group(vec![table(&rows), choice("close")]);
+    let document = Document::new("files".into(), "Files".into(), root)
+        .unwrap()
+        .with_standard_commands("files", standards)
+        .unwrap()
+        .with_revision(1);
+    let (mut surface, _) = shown_on(document, Platform::Pc);
+    for typed in ['h', 'l', 'u'] {
+        let key = surface.key(letter(&typed.to_string(), NONE));
+        assert_eq!(key, Input::Key(Key::Letter(typed)));
+        assert!(!surface.needs_redraw(), "{typed}");
+    }
+    let paste = standard(StandardCommand::Paste);
+    assert_eq!(surface.key(letter("p", NONE)), on(None, paste, 1));
+}
+
+/// MUI-068 MK-16, MK-17, SC-06: in a text entry, an item command's key
+/// with Control or Alt and the platform's Copy key are the entry's: the
+/// screen does not bind them there, so they never reach the renderer,
+/// and the next action acts with no redraw between. Ctrl+C is still no
+/// Interrupt on a screen that declares Copy. Off the entry the same keys
+/// are bound.
+#[test]
+fn in_a_text_entry_an_item_commands_key_falls_to_the_entry() {
+    let entry = Widget::TextEntry {
+        id: "name".into(),
+        label: "Name".into(),
+        value: "ab".into(),
+        caret: 0,
+        max_length: 63,
+        enabled: true,
+        error: None,
+    };
+    let rows = ["a".to_owned(), "b".to_owned()];
+    let form = |revision| {
+        let commands = vec![command("tag", Some(CTRL_D)), command("pin", Some(ALT_P))];
+        let copy = StandardDecl {
+            command: StandardCommand::Copy,
+            enabled: true,
+            shortcut: None,
+        };
+        let root = group(vec![table(&rows), entry.clone(), choice("help")]);
+        Document::new("files".into(), "Files".into(), root)
+            .unwrap()
+            .with_action("help")
+            .unwrap()
+            .with_shortcut("help", F1)
+            .unwrap()
+            .with_item_commands("files", commands)
+            .unwrap()
+            .with_standard_commands("files", vec![copy])
+            .unwrap()
+            .with_revision(revision)
+    };
+    let (mut surface, mut target) = shown_on(form(1), Platform::Pc);
+    assert_eq!(surface.key(named(NamedKey::Tab, NONE)), Input::Redraw);
+    assert_eq!(surface.focused_entry(), Some("name"));
+    frame(&mut surface, &mut target);
+    for key in [letter("d", CTRL), letter("p", ALT), letter("c", CTRL)] {
+        assert_eq!(surface.key(key), Input::Ignored);
+        assert!(!surface.needs_redraw());
+    }
+    // None reached the gate: the action's key acts at once.
+    assert_eq!(
+        surface.key(named(NamedKey::F1, NONE)),
+        select("files", "help")
+    );
+    // On the table, the same keys are its commands'.
+    answer(&mut surface, &mut target, form(2), 2);
+    let back = named(NamedKey::Tab, SHIFT);
+    assert_eq!(surface.key(back), Input::Redraw);
+    assert_eq!(surface.focused_item(), Some(("files", "a")));
+    frame(&mut surface, &mut target);
+    let tag = on(Some("a"), host("tag"), 2);
+    assert_eq!(surface.key(letter("d", CTRL)), tag);
+}
+
+/// MUI-068 MK-06, MK-16a: a screen holding a slot binds nothing, whatever
+/// it declares, on either platform, so every key keeps its meaning; the
+/// same declarations without the slot bind their keys. The desktop never
+/// shows such a screen (MUI-018); the rule is the core's on every
+/// renderer.
+#[test]
+fn a_slot_screen_binds_nothing() {
+    let declared = |extra: Vec<Widget>| {
+        let rows = ["a".to_owned()];
+        let mut children = vec![table(&rows), choice("refresh")];
+        children.extend(extra);
+        let declare = |command| StandardDecl {
+            command,
+            enabled: true,
+            shortcut: None,
+        };
+        let standards = vec![
+            declare(StandardCommand::Copy),
+            declare(StandardCommand::Back),
+        ];
+        Document::new("files".into(), "Files".into(), group(children))
+            .unwrap()
+            .with_action("refresh")
+            .unwrap()
+            .with_shortcut("refresh", F5)
+            .unwrap()
+            .with_item_commands("files", vec![command("rename", Some(F2))])
+            .unwrap()
+            .with_standard_commands("files", standards)
+            .unwrap()
+    };
+    let public = declared(Vec::new());
+    let private = declared(vec![Widget::Slot { id: "key".into() }]);
+    let on_a = ShortcutFocus::Collection {
+        widget: "files",
+        item: Some("a"),
+    };
+    for platform in [Platform::Pc, Platform::Mac] {
+        let copy = Shortcut::new(ShortcutKey::Letter('c')).with_primary();
+        let keys = [
+            CommandKey::Shortcut(F5),
+            CommandKey::Shortcut(F2),
+            CommandKey::Shortcut(copy),
+            CommandKey::Standard(StandardCommand::Back),
+        ];
+        let platform = platform.key_platform();
+        for focus in [ShortcutFocus::Elsewhere, on_a] {
+            for key in keys {
+                assert!(binds(&public, focus, key, platform), "{focus:?} {key:?}");
+                assert!(!binds(&private, focus, key, platform), "{focus:?} {key:?}");
+            }
+        }
+    }
 }
