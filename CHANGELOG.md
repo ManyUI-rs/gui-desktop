@@ -9,6 +9,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Commands on rows and tiles, standard commands and shortcuts (MUI-068
+  stage 5). The window decodes F1 to F12, Delete, Insert, letters and
+  digits with Ctrl (Cmd on macOS), Alt and Shift (`decode_command`,
+  `CommandKey`, `Platform`; a letter is the layout's, else the US
+  layout's at its place, MK-09), and `Surface::key` gives a key the
+  screen binds to `manyui-raster` (`RasterKey::Shortcut`, Alt+Left and
+  Alt+Right, Cmd+[ and Cmd+] on macOS, as `RasterKey::Standard`, the
+  mouse's Back and Forward buttons, `Surface::standard_button`, as
+  `RasterKey::StandardButton`), which routes it with the core's
+  `route_shortcut`, as the text console does, under the same guards:
+  only on the frame presented and the focus drawn (a focused row out of
+  view is first scrolled into view, CM-05), a held key acting once,
+  since no auto-repeat ever names a command (IA-15), a second press
+  giving nothing until the host's next revision once a shortcut or a
+  menu entry has given an outcome (MK-12a), held while edits are in flight
+  and given by `Surface::release_held` (MK-03), never on a screen with a
+  secret entry or a slot (MK-06), and in a text entry only with Ctrl or
+  Alt, or a function key alone (MK-17). It gives `Input::Command` for an
+  item command, Copy, Cut, Paste and Undo, `Input::Select` for an
+  action's shortcut, `Input::Intent` (`ItemAction::Back`, `Forward`) for
+  Back and Forward; a focused tree, table or tiles without a focused row
+  still takes Paste, Undo, Back and Forward, and the mouse's buttons act
+  on the one widget declaring them wherever the focus is (SC-09). A
+  command key the renderer refuses gives `Input::Ignored` and a redraw;
+  as any key taken, the next action waits for that frame. The renderer
+  routes with the platform's keys (`Platform::key_platform`:
+  `KeyPlatform::Desktop` on Linux and Windows, `KeyPlatform::MacOs` on
+  macOS, from the start and on `Surface::set_platform`), so that the row
+  menu's hints and `Surface::receivable`, `manyui_raster::receivable`,
+  are the platform's: on macOS never Cmd+H, Cmd+M, nor Option with a
+  letter or digit (MK-11, MK-12).
+- The row menu in the window (CM-03, CM-18): Shift+F10, the Menu key, a
+  right click (Ctrl+click on macOS, `Surface::secondary_button`) and
+  AccessKit's `ShowContextMenu` (`AccessAction::ShowContextMenu`) open
+  the menu of the focused or pointed row or tile, which `manyui-raster`
+  draws with the platform's key hints (Ctrl+C for Copy, Cmd+C on
+  macOS); its chosen entry
+  is `Input::Command`. On a screen without commands nothing changes.
+- AccessKit (MK-21 to MK-23): the open menu is a `Menu` of `MenuItem`s,
+  disabled where they cannot be chosen, the focus in it, each with its
+  `keyboard_shortcut`, also said in its description since AT-SPI gives
+  no key binding (MK-22); a revision that closes the menu is said by a
+  polite `Status`; an action's node has its shortcut too, and rows with
+  a menu take `ShowContextMenu`. `AccessBridge::update_with_commands`
+  takes the `Commands` the surface publishes with each frame
+  (`Surface::commands`).
+- The `file_rows` example: a file list with item commands, standard
+  commands, an action's shortcut and the row menu, for the hand test on
+  Wayland, X11 and with Orca; its test gives the keys and the menu
+  headless.
 - The `revision_focus` example: a list whose focus the application
   keeps and moves by a revision after each pick (KG-08c, KG-08d). The
   first Enter on the moved cursor only shows it and the next acts; its
@@ -83,6 +133,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking.** `KeyEvent` has a `command` field, the command key the
+  key names (`decode_command`, `None` for none); `Input` has a
+  `Command` variant and `AccessAction` a `ShowContextMenu` variant.
+- On a screen that declares Copy, Ctrl+C is Copy where Copy applies and
+  nothing elsewhere, never Interrupt (SC-06); Ctrl+Q, and Ctrl+C on any
+  other screen, still interrupt. A key a screen binds to a command, an
+  action or a standard command no longer reaches the application as
+  `Input::Key` (Delete, Ctrl+V, a letter), and while the row menu is
+  open no key does (CM-17).
+- `clipboard::is_public_text` is `manyui_core::is_public_text`,
+  re-exported: one rule for every front end's copy of public text.
 - `manyui-raster` pinned at `e9747c5`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `7a48de2`, the revision raster uses (one `manyui-core` per build): layout regions arranged in `manyui-tui` (MUI-070 step 3), and `Labels::regions` and `Labels::status`, set in the instruments example's French labels. Nothing drawn here changes.
 - `manyui-raster` pinned at `main` `7737c5d`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `1a0dba8` (one `manyui-core` per build): raster routes shortcuts with the core's `route_shortcut` (`RasterKey::Shortcut`, `Standard`, `StandardButton`, `KeyPlatform::MacOs`, `receivable`), which this window does not send yet; `Shortcut::is_reserved`. Nothing drawn changes.
 - `manyui-raster` pinned at `6487de2`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `a322b82`, the revision raster uses (one `manyui-core` per build): shortcut routing in the core, layout regions in the core (drawn stacked), `is_public_text`. Nothing drawn changes.
