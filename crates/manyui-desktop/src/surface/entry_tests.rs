@@ -50,6 +50,7 @@ fn typed(text: &str) -> KeyEvent {
     let none = ModifiersState::empty();
     KeyEvent {
         key: crate::keys::decode(&WinitKey::Character(text.into()), none),
+        command: None,
         text: crate::keys::decode_text(Some(text), none),
         pressed: true,
         repeat: false,

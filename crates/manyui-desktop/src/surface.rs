@@ -27,21 +27,37 @@
 //! read from the state keys act on (see `entry_state`), so that text
 //! typed right after Tab goes to the entry Tab reached, as in the text
 //! console, even before the frame showing it is presented.
+//!
+//! # Commands (MUI-068)
+//!
+//! A screen may declare commands on the rows and tiles of a tree, table
+//! or tiles, standard commands such as Copy and Back, and shortcuts for
+//! its actions. [`Surface::key`] gives the keys they bind to the renderer,
+//! which routes them with the core, as the text console does, and gives
+//! the checked intent, never the key; Shift+F10, the Menu key and a
+//! secondary click ([`Surface::secondary_button`]) open the row menu,
+//! which the renderer draws and whose chosen entry is [`Input::Command`].
+//! See the `commands` module for the rules a command key follows.
 
-use manyui_core::{Document, EntryIntent, ItemIntent, Labels, Select, TextEdit, Widget};
+use manyui_core::{
+    has_menus, is_public_text, CommandIntent, Document, EntryIntent, ItemIntent, Labels, Select,
+    TextEdit, Widget,
+};
 use manyui_raster::{
     AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
     GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
     RasterPage, Scale, StrokeCacheStats, Target, Targets, MAX_STROKE_CACHE_AREAS,
 };
 
-use crate::access::{AccessAction, Instruments, Locale};
-use crate::clipboard::{is_public_text, Clipboard, CopyError, UnsupportedText};
+use crate::access::{AccessAction, Commands, Instruments, Locale};
+use crate::clipboard::{Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
-use crate::keys::{EntryKey, Key, KeyEvent, KeyFilter};
+use crate::keys::{EntryKey, Key, KeyEvent, KeyFilter, Platform};
 use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
+
+mod commands;
 
 /// Lines of body text assumed before any frame is presented.
 const DEFAULT_LINE: u32 = 24;
@@ -178,14 +194,23 @@ pub enum Input {
     /// and Enter waits for it ([`Surface::release_held`]). Never a
     /// masked field's (`Widget::SecretEntry` takes no key, MUI-047).
     Entry(EntryIntent),
+    /// A command on a row or tile, or on a tree, table or tiles (MUI-068),
+    /// already checked against the document shown: an entry chosen in the
+    /// row menu, an item command's shortcut, or a standard command's key
+    /// (Copy, Cut, Paste, Undo). The application checks it again against
+    /// its own document (`Document::check_command_intent`) and decides;
+    /// it is never an operation done.
+    Command(CommandIntent),
     /// Escape, or the Back button: leave the screen.
     Cancel,
-    /// Control+C or Control+Q.
+    /// Control+C or Control+Q; never Control+C on a screen that declares
+    /// Copy, where it is Copy (MUI-068 SC-06).
     Interrupt,
     /// A key the controller does not take: Left, Right, Backspace, Delete,
     /// Control+V or a letter outside a text entry, and outside a tree,
-    /// table or tiles that uses it (see [`Surface::key`]). The
-    /// application's.
+    /// table or tiles that uses it, unless the screen binds it to a
+    /// command, and never while the row menu is open (see
+    /// [`Surface::key`]). The application's.
     Key(Key),
     /// Refused by the gate: no frame matching the state is on screen yet,
     /// or the focus moved since the frame presented. Nothing changed.
@@ -202,8 +227,16 @@ pub struct Surface {
     renderer: Option<GraphicalRenderer>,
     gate: Option<ControllerGate>,
     /// The frame drawn on the canvas and not yet presented, with its
-    /// pointer targets, accessibility tree, instruments and locale.
-    pending: Option<(FrameToken, Targets, AccessTree, Instruments, Locale)>,
+    /// pointer targets, accessibility tree, instruments, locale and
+    /// commands.
+    pending: Option<(
+        FrameToken,
+        Targets,
+        AccessTree,
+        Instruments,
+        Locale,
+        Commands,
+    )>,
     /// The targets of the frame on screen.
     shown: Option<Targets>,
     /// The accessibility tree of the frame on screen.
@@ -238,6 +271,13 @@ pub struct Surface {
     /// A key held while edits were in flight would now be given
     /// ([`Self::release_held`]).
     releases: bool,
+    /// The row menu is open in the state keys act on (MUI-068 CM-17).
+    menu: bool,
+    /// The platform whose keys are decoded, routed and hinted.
+    platform: Platform,
+    /// What the document drawn on screen declares of commands, published
+    /// with its accessibility tree.
+    commands: Option<Commands>,
 }
 
 impl std::fmt::Debug for Surface {
@@ -292,6 +332,9 @@ impl Surface {
             stroke_cache: 0,
             entry: None,
             releases: false,
+            menu: false,
+            platform: Platform::current(),
+            commands: None,
         })
     }
 
@@ -689,12 +732,14 @@ impl Surface {
             Ok(token) => {
                 let targets = renderer.targets().clone();
                 let instruments = Instruments::new(gate.document(), targets.instrument_fallbacks());
+                let commands = Commands::new(gate.document(), labels, self.platform);
                 self.pending = Some((
                     token,
                     targets,
                     renderer.accessibility().clone(),
                     instruments,
                     Locale::of(gate.document()),
+                    commands,
                 ));
                 self.blank = false;
                 Ok(())
@@ -755,6 +800,7 @@ impl Surface {
             self.access = None;
             self.instruments = None;
             self.locale = None;
+            self.commands = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
@@ -763,10 +809,12 @@ impl Surface {
             self.access = None;
             self.instruments = None;
             self.locale = None;
+            self.commands = None;
             self.queued = None;
             return Ok(Presented::Background);
         }
-        let Some((token, targets, access, instruments, locale)) = self.pending.take() else {
+        let Some((token, targets, access, instruments, locale, commands)) = self.pending.take()
+        else {
             return Ok(Presented::Again);
         };
         // The frame is on screen: clicks are tested against what it drew,
@@ -775,6 +823,7 @@ impl Surface {
         self.access = Some(access);
         self.instruments = Some(instruments);
         self.locale = Some(locale);
+        self.commands = Some(commands);
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -869,6 +918,23 @@ impl Surface {
                 }
             }
             AccessAction::Click => return Input::Ignored,
+            AccessAction::ShowContextMenu => {
+                // The Menu key on that row (MUI-068 MK-23, CM-03).
+                let menu = self.commands.as_ref().is_some_and(|c| c.has_menu(key));
+                let row = matches!(target, Target::Item { .. });
+                if !menu || !row || !node.actions.focus {
+                    return Input::Ignored;
+                }
+                if focused {
+                    return self.handle(RasterKey::Menu);
+                }
+                let input = self.handle(RasterKey::Point(target));
+                if !matches!(input, Input::Refused(_) | Input::Ignored) {
+                    let show = AccessAction::ShowContextMenu;
+                    self.queued = Some((key.to_owned(), show));
+                }
+                return input;
+            }
             AccessAction::SetCaret(caret) => {
                 return match target {
                     Target::Entry { entry, .. } if node.actions.focus => {
@@ -965,6 +1031,25 @@ impl Surface {
     /// it uses, as in the text console: Left and Right in a tree, a table
     /// or tiles; `s` and `S` in a table (sort, and reverse); Backspace on
     /// tiles (zoom out). Elsewhere these keys are [`Input::Key`].
+    ///
+    /// A key that names a command the screen binds (MUI-068 MK-16,
+    /// [`KeyEvent::command`]) gives that command's checked intent, or
+    /// nothing, and never [`Input::Key`]: an action's shortcut selects its
+    /// choice ([`Input::Select`]); an item command's, or Copy's, Cut's,
+    /// Paste's or Undo's key, gives [`Input::Command`]; Back's and
+    /// Forward's give [`Input::Intent`]. Shift+F10 and the Menu key open
+    /// the focused row's menu; while it is open, a key it does not take
+    /// does nothing (CM-17). Control+Q, and Control+C on a screen that
+    /// does not declare Copy, stay [`Input::Interrupt`], checked first; on
+    /// a screen that declares Copy, Control+C is Copy, and nothing where
+    /// Copy does not apply (SC-06). The renderer routes a command key
+    /// with the core's `route_shortcut`, under the text console's rules
+    /// (see the `commands` module): only on the frame presented and the
+    /// focus drawn; a key held down acts once, since no auto-repeat names
+    /// a command (IA-15), and a second press gives nothing until the next
+    /// revision (MK-12a); held while edits are in flight, and in a text
+    /// entry only Primary, Alt or a function key alone (MK-17). A command
+    /// key it refuses gives [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
         let edit = if self.entry.is_some() {
             self.keys.accept_edit(&event)
@@ -980,6 +1065,16 @@ impl Surface {
                 EntryKey::Nothing => Input::Ignored,
             };
         }
+        // Control+Q, and Control+C but where it is Copy, are Interrupt,
+        // checked first (MK-16, SC-06).
+        let interrupt = event.key == Some(Key::Interrupt);
+        if let Some(command) = self.keys.accept_command(&event) {
+            if !interrupt || self.copies(command) {
+                if let Some(input) = self.command_key(command) {
+                    return input;
+                }
+            }
+        }
         let Some(key) = self.keys.accept(&event) else {
             return Input::Ignored;
         };
@@ -987,6 +1082,8 @@ impl Surface {
         self.clicks.reset();
         match key.raster().or_else(|| self.collection_key(key)) {
             Some(raster) => self.handle(raster),
+            // Every key is the open menu's (CM-17).
+            None if self.menu => Input::Ignored,
             None => Input::Key(key),
         }
     }
@@ -1057,7 +1154,10 @@ impl Surface {
     /// [`Presented::Frame`], before the next key, as [`Self::run_queued`];
     /// [`run`](crate::run) does. [`Input::Ignored`] when no key is held,
     /// or while an edit is still unanswered. A key typed before it is
-    /// released drops it.
+    /// released drops it. A shortcut, a standard command's key or the
+    /// mouse's Back or Forward button held meanwhile (MUI-068 MK-03) is
+    /// held and given the same way, by the renderer, under the guards of
+    /// a shortcut (see [`Self::key`]); only the latest is kept.
     pub fn release_held(&mut self) -> Input {
         if !self.releases {
             return Input::Ignored;
@@ -1173,6 +1273,10 @@ impl Surface {
                     self.redraw = true;
                     Input::Entry(intent)
                 }
+                RasterOutcome::Command(intent) => {
+                    self.redraw = true;
+                    Input::Command(intent)
+                }
                 _ => {
                     self.redraw = true;
                     Input::Redraw
@@ -1184,18 +1288,19 @@ impl Surface {
         input
     }
 
-    /// Read again what the state keys act on says of text entries
-    /// ([`entry_state`]): after every change of the gate's controller (a
-    /// key taken, a document shown, a frame presented).
+    /// Read again what the state keys act on says of text entries and of
+    /// the row menu ([`entry_state`]): after every change of the gate's
+    /// controller (a key taken, a document shown, a frame presented).
     fn refresh_entry(&mut self) {
         let state = self
             .gate
             .as_mut()
-            .filter(|gate| gate.document().has_entry())
+            .filter(|gate| probed(gate.document()))
             .and_then(entry_state)
             .unwrap_or_default();
         self.entry = state.focused;
         self.releases = state.releases;
+        self.menu = state.menu;
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -1237,6 +1342,7 @@ impl Surface {
     /// on screen any more as far as keys are concerned.
     fn rebuild(&mut self) {
         let stroke_cache = self.stroke_cache;
+        let keys = self.platform.key_platform();
         self.renderer = self.window.and_then(|(width, height, scale_factor)| {
             let mut renderer = GraphicalRenderer::new(
                 self.fonts,
@@ -1248,6 +1354,10 @@ impl Surface {
             )
             .ok()?;
             renderer.set_stroke_cache(stroke_cache);
+            // Shortcuts are routed, and the row menu's hints written, with
+            // the platform's keys: Ctrl+C (Cmd+C) for Copy on a screen that
+            // declares it (MUI-068 SC-05, SC-06).
+            renderer.set_key_platform(keys);
             Some(renderer)
         });
         self.history.reset();
@@ -1255,6 +1365,7 @@ impl Surface {
         self.access = None;
         self.instruments = None;
         self.locale = None;
+        self.commands = None;
         let size = self.size();
         self.pointer = self
             .pointer
@@ -1271,10 +1382,13 @@ struct EntryState {
     focused: Option<String>,
     /// A key held while edits were in flight would now be given.
     releases: bool,
+    /// The row menu is open (MUI-068 CM-17).
+    menu: bool,
 }
 
-/// The focused text entry of the state keys act on, and whether a held
-/// key would now be released, read on a copy of the gate's controller.
+/// The focused text entry of the state keys act on, whether a held key
+/// would now be released and whether the row menu is open, read on a copy
+/// of the gate's controller.
 ///
 /// The gate never lends its controller, but each draw gets a copy
 /// (`ControllerGate::draw`): a draw whose closure returns an error leaves
@@ -1291,14 +1405,23 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
         let document = draft.document();
         let controller = draft.controller();
         let held = controller.held_key().is_some();
+        // Open before a held key is released: the next key is the menu's.
+        let menu = controller.menu_target().is_some();
         let _ = controller.release(document);
         state = Some(EntryState {
             focused: controller.focused_entry().map(str::to_owned),
             releases: held && controller.held_key().is_none(),
+            menu,
         });
         Err(())
     });
     state
+}
+
+/// Whether the state keys act on is read for `document` after each change
+/// ([`Surface::refresh_entry`]): it has a text entry or a row menu.
+fn probed(document: &Document) -> bool {
+    document.has_entry() || has_menus(document)
 }
 
 fn from_gate(error: GateError) -> ShowError {
@@ -1339,6 +1462,8 @@ fn has_slot(document: &Document) -> bool {
 mod access_tests;
 #[cfg(test)]
 mod collection_tests;
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod entry_tests;
 #[cfg(test)]

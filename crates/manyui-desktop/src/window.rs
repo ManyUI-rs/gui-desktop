@@ -34,17 +34,18 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use manyui_core::Labels;
+use manyui_core::{Labels, StandardCommand};
 use manyui_raster::{MissingGlyphs, PixelRect};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{ImePurpose, Window, WindowId};
 
 use crate::access::{AccessBridge, AccessLabels};
-use crate::keys::{decode, decode_text, KeyEvent};
+use crate::keys::{decode, decode_command, decode_text, KeyEvent, Platform};
 use crate::pen::{PenEvent, PenInput, PenOutput, Shown as ShownAreas};
 use crate::pointer::Pointer;
 use crate::surface::{
@@ -483,9 +484,10 @@ impl<A: Application> Handler<A> {
         let tree = self.surface.accessibility();
         let instruments = self.surface.instruments();
         let locale = self.surface.locale();
+        let commands = self.surface.commands();
         shown
             .adapter
-            .update_if_active(|| bridge.update_with_locale(tree, instruments, locale));
+            .update_if_active(|| bridge.update_with_commands(tree, instruments, locale, commands));
     }
 
     /// Give the application the pen events received, located over the
@@ -596,8 +598,16 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                 is_synthetic,
                 ..
             } => {
+                let platform = self.surface.platform();
+                let command = decode_command(
+                    &event.key_without_modifiers(),
+                    event.physical_key,
+                    self.modifiers,
+                    platform,
+                );
                 let input = self.surface.key(KeyEvent {
                     key: decode(&event.logical_key, self.modifiers),
+                    command,
                     text: decode_text(event.text.as_deref(), self.modifiers),
                     pressed: event.state == ElementState::Pressed,
                     repeat: event.repeat,
@@ -616,6 +626,16 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                 self.pointer(Pointer::Left);
             }
             WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if self.surface.platform() == Platform::Mac && self.modifiers.control_key() => {
+                // Ctrl+click is the secondary click on macOS (MUI-068
+                // CM-03); its release is nobody's.
+                let control = self.pointer(Pointer::Secondary);
+                self.after(event_loop, control);
+            }
+            WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
@@ -624,6 +644,28 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                     pressed: state == ElementState::Pressed,
                 });
                 self.after(event_loop, control);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                let control = self.pointer(Pointer::Secondary);
+                self.after(event_loop, control);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: button @ (MouseButton::Back | MouseButton::Forward),
+                ..
+            } => {
+                // The mouse's Back and Forward buttons (MUI-068 SC-05).
+                let command = if button == MouseButton::Back {
+                    StandardCommand::Back
+                } else {
+                    StandardCommand::Forward
+                };
+                let input = self.surface.standard_button(command);
+                self.input(event_loop, input);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let input = match delta {

@@ -675,6 +675,7 @@ fn any_sequence_gives_well_formed_events() {
                             assert!(pressed);
                             pressed = false;
                         }
+                        Pointer::Secondary => panic!("a pen never presses a secondary button"),
                     }
                     continue;
                 }

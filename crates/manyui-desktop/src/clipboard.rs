@@ -7,10 +7,10 @@
 //! Only public text (MUI-018), on the person's request: never a secret or
 //! on-screen-only content, which would stay in the clipboard. Text with a
 //! control character or a bidirectional formatting character is refused
-//! ([`is_public_text`]): what lands in the clipboard is what the person
-//! read. The window's clipboard is [`SystemClipboard`] (feature
-//! `clipboard`, on by default): Wayland's data-control protocol where the
-//! compositor offers it, else X11.
+//! ([`is_public_text`], `manyui-core`'s, every front end's rule): what
+//! lands in the clipboard is what the person read. The window's clipboard is
+//! [`SystemClipboard`] (feature `clipboard`, on by default): Wayland's
+//! data-control protocol where the compositor offers it, else X11.
 //!
 //! Control+V in a focused text entry reads the clipboard's text
 //! ([`Clipboard::text`]) and pastes it as one insert (MUI-048 §4); it is
@@ -18,7 +18,7 @@
 //! public: never for a masked field, which takes no key (MUI-047), nor a
 //! private view, which a window never shows.
 
-use manyui_core::is_bidi_control;
+pub use manyui_core::is_public_text;
 
 /// The platform did not take the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,15 +63,6 @@ pub enum CopyError {
 /// Text holds a control or bidirectional formatting character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedText;
-
-// Ported from manyui-slint rows.rs (gui-slint c6f3072), relicensed under
-// MIT by its sole author Sébastien Celles on 2026-12-24.
-/// Whether `text` is one line of public text: no control character (a
-/// line break included) and no bidirectional formatting character.
-#[must_use]
-pub fn is_public_text(text: &str) -> bool {
-    !text.chars().any(|c| c.is_control() || is_bidi_control(c))
-}
 
 /// The desktop's clipboard, opened on first use and kept open: on X11 and
 /// Wayland the copying program serves the text for as long as it runs.
@@ -124,26 +115,5 @@ impl Clipboard for SystemClipboard {
         let text = clipboard.get_text().map_err(|_| ClipboardFailed);
         self.open = Some(clipboard);
         text
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn public_text_is_one_line_without_controls() {
-        assert!(is_public_text("/home/été/docs"));
-        assert!(is_public_text(""));
-        for text in [
-            "a\nb",
-            "a\tb",
-            "\u{1b}[0m",
-            "\u{202e}abc",
-            "a\u{2066}b",
-            "\u{200f}",
-        ] {
-            assert!(!is_public_text(text), "{text:?}");
-        }
     }
 }

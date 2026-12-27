@@ -26,6 +26,18 @@
 //! navigation key (Enter held down never activates the next screen) are
 //! all dropped ([`KeyFilter`]). In a text entry, Backspace, Delete and the
 //! text typed repeat, as in any text field; Control+V does not.
+//!
+//! A key may also name a command the document declares (MUI-068): a
+//! shortcut, a standard command's key or the row menu's key
+//! ([`decode_command`], [`CommandKey`]), on the desktop [`Platform`]. The
+//! surface gives what the screen shown binds to it, and the key keeps the
+//! meaning [`decode`] gives it otherwise (see [`crate::Surface::key`]).
+//! Neither a release, a synthetic key, a key during composition nor an
+//! auto-repeat ever names a command (MUI-061 IA-15).
+
+mod command;
+
+pub use command::{decode_command, CommandKey, Platform};
 
 use manyui_core::{CaretMove, TextEdit};
 use manyui_raster::RasterKey;
@@ -194,6 +206,10 @@ fn is_typed(text: &str) -> bool {
 pub struct KeyEvent {
     /// The decoded key ([`decode`]); `None` for a key that means nothing.
     pub key: Option<Key>,
+    /// The command key it names ([`decode_command`], MUI-068), which the
+    /// surface matches against the screen's shortcuts and standard
+    /// commands; `None` for none.
+    pub command: Option<CommandKey>,
     /// The text it typed ([`decode_text`]), which only a focused text
     /// entry takes; `None` for none.
     pub text: Option<String>,
@@ -210,6 +226,7 @@ impl std::fmt::Debug for KeyEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeyEvent")
             .field("key", &self.key)
+            .field("command", &self.command.is_some())
             .field("typed", &self.text.is_some())
             .field("pressed", &self.pressed)
             .field("repeat", &self.repeat)
@@ -265,6 +282,17 @@ impl KeyFilter {
         }
         let key = event.key?;
         (!event.repeat || key.repeats()).then_some(key)
+    }
+
+    /// The command key to act on, if any (MUI-068): never a release, a
+    /// synthetic key, a key during composition or an auto-repeat (MUI-061
+    /// IA-15), so that a held key gives one command at most.
+    #[must_use]
+    pub fn accept_command(&self, event: &KeyEvent) -> Option<CommandKey> {
+        if !event.pressed || event.synthetic || event.repeat || self.composing {
+            return None;
+        }
+        event.command
     }
 
     /// What `event` does while a text entry has the focus (MUI-048 §4),
@@ -409,6 +437,7 @@ mod tests {
     fn event(key: Key, repeat: bool) -> KeyEvent {
         KeyEvent {
             key: Some(key),
+            command: None,
             text: None,
             pressed: true,
             repeat,
@@ -454,6 +483,7 @@ mod tests {
         assert_eq!(filter.accept(&event(Key::Down, false)), Some(Key::Down));
         let unmapped = KeyEvent {
             key: None,
+            command: None,
             text: None,
             pressed: true,
             repeat: false,
@@ -495,6 +525,7 @@ mod tests {
     fn typed(text: &str) -> KeyEvent {
         KeyEvent {
             key: decode(&WinitKey::Character(text.into()), NONE),
+            command: None,
             text: decode_text(Some(text), NONE),
             pressed: true,
             repeat: false,
@@ -588,6 +619,28 @@ mod tests {
         assert_eq!(filter.accept_edit(&event(Key::Back, false)), None);
         filter.set_composing(false);
         assert_eq!(filter.accept_edit(&typed("a")), insert("a"));
+    }
+
+    #[test]
+    fn a_command_key_is_never_a_release_a_repeat_or_composed() {
+        let mut filter = KeyFilter::new();
+        let mut menu = event(Key::Delete, false);
+        menu.key = None;
+        menu.command = Some(CommandKey::Menu);
+        assert_eq!(filter.accept_command(&menu), Some(CommandKey::Menu));
+        let mut released = menu.clone();
+        released.pressed = false;
+        let mut repeated = menu.clone();
+        repeated.repeat = true;
+        let mut synthetic = menu.clone();
+        synthetic.synthetic = true;
+        for dropped in [released, repeated, synthetic] {
+            assert_eq!(filter.accept_command(&dropped), None, "{dropped:?}");
+        }
+        filter.set_composing(true);
+        assert_eq!(filter.accept_command(&menu), None);
+        filter.reset();
+        assert_eq!(filter.accept_command(&menu), Some(CommandKey::Menu));
     }
 
     #[test]

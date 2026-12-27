@@ -15,7 +15,7 @@ use super::{AccessAction, AccessBridge, AccessLabels};
 use crate::{PlatformError, PresentTarget, Presented, Surface, Theme};
 
 /// A screen that accepts every buffer.
-struct Screen;
+pub(super) struct Screen;
 
 impl PresentTarget for Screen {
     fn present(
@@ -30,7 +30,7 @@ impl PresentTarget for Screen {
     }
 }
 
-fn presented(document: Document) -> Surface {
+pub(super) fn presented(document: Document) -> Surface {
     let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
     surface.resize(1024, 768, 1.0);
     surface.show(document).unwrap();
@@ -213,7 +213,7 @@ fn treemap() -> Document {
 }
 
 /// The update's node for `key` of the surface's tree.
-fn node<'a>(
+pub(super) fn node<'a>(
     update: &'a accesskit::TreeUpdate,
     bridge: &AccessBridge,
     key: &str,
@@ -231,7 +231,7 @@ fn node<'a>(
     (id, node)
 }
 
-fn request(id: NodeId, action: Action) -> ActionRequest {
+pub(super) fn request(id: NodeId, action: Action) -> ActionRequest {
     ActionRequest {
         action,
         target_tree: TreeId::ROOT,

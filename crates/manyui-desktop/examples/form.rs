@@ -213,6 +213,7 @@ mod tests {
     fn event(key: Option<Key>, text: Option<&str>) -> KeyEvent {
         KeyEvent {
             key,
+            command: None,
             text: text.map(str::to_owned),
             pressed: true,
             repeat: false,

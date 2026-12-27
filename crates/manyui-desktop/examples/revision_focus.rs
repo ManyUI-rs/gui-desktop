@@ -149,6 +149,7 @@ mod tests {
     fn enter() -> KeyEvent {
         KeyEvent {
             key: Some(Key::Activate),
+            command: None,
             text: None,
             pressed: true,
             repeat: false,

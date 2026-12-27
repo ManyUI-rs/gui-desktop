@@ -35,18 +35,30 @@
 //! The screen's language and base direction ([`Locale`]) are set on the
 //! nodes, and each text entry is given a text run with its direction
 //! (MUI-057): see [`text`] for what of them reaches AT-SPI.
+//!
+//! The row menu (MUI-068 CM-18, MK-21 to MK-23): an open menu is a `Menu`
+//! of `MenuItem`s, each disabled where it cannot be chosen, with its
+//! keyboard shortcut, also said in its description, since AT-SPI gives
+//! every action an empty key binding (`accesskit_atspi_common` 0.21.2,
+//! MK-22); the focus is in the menu while it is open, and a click on an
+//! item chooses it through the same gate as Enter. Why a revision closed
+//! a menu is a polite `Status`, said once. An action's shortcut is its
+//! node's keyboard shortcut too, and a row or tile with a menu takes
+//! `ShowContextMenu`, which opens it as the Menu key does ([`Commands`]).
 
 use std::collections::{HashMap, HashSet};
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Invalid, Node, NodeId, Rect, Role as AkRole, SortDirection,
-    Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Rect, Role as AkRole,
+    SortDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use manyui_raster::{AccessNode, AccessTree, Role};
 
+pub mod commands;
 pub mod instrument;
 pub mod text;
 
+pub use commands::Commands;
 pub use instrument::Instruments;
 pub use text::Locale;
 
@@ -75,6 +87,9 @@ pub enum AccessAction {
     /// Insert this text at a text entry's caret: a replacement of the
     /// empty selection a caret is (MUI-048 §5), as typing it does.
     Insert(String),
+    /// Open the menu of a row or tile (MUI-068 MK-23), as the Menu key
+    /// does on it once it has the focus.
+    ShowContextMenu,
 }
 
 /// The words the bridge adds to what the document says, in the host's
@@ -172,6 +187,9 @@ pub struct AccessBridge {
     /// its value (public, MUI-048), to read a caret set by assistive
     /// technology.
     entries: HashMap<NodeId, (NodeId, String)>,
+    /// The rows and tiles of the last tree given that have a menu
+    /// (MUI-068 MK-23): only they take `ShowContextMenu`.
+    menus: HashSet<NodeId>,
     next: u64,
 }
 
@@ -187,6 +205,7 @@ impl AccessBridge {
             keys: HashMap::new(),
             runs: HashSet::new(),
             entries: HashMap::new(),
+            menus: HashSet::new(),
             next: 0,
         }
     }
@@ -228,11 +247,27 @@ impl AccessBridge {
         instruments: Option<&Instruments>,
         locale: Option<&Locale>,
     ) -> TreeUpdate {
+        self.update_with_commands(tree, instruments, locale, None)
+    }
+
+    /// As [`Self::update_with_locale`], with the commands of the document
+    /// that frame was drawn from ([`crate::Surface::commands`], MUI-068):
+    /// each action's shortcut, and `ShowContextMenu` on each row or tile
+    /// with a menu (MK-21, MK-23). Without them, only the shortcuts the
+    /// tree itself holds, those of an open menu's items, are given.
+    pub fn update_with_commands(
+        &mut self,
+        tree: Option<&AccessTree>,
+        instruments: Option<&Instruments>,
+        locale: Option<&Locale>,
+        commands: Option<&Commands>,
+    ) -> TreeUpdate {
         let nodes = tree.map_or(&[][..], AccessTree::nodes);
         let root = self.id(WINDOW);
         if nodes.is_empty() {
             self.runs.clear();
             self.entries.clear();
+            self.menus.clear();
             self.keep(&[WINDOW]);
             let mut window = Node::new(AkRole::Window);
             window.set_label(self.title.clone());
@@ -260,8 +295,20 @@ impl AccessBridge {
         let mut keys: Vec<String> = nodes.iter().map(|node| node.key.clone()).collect();
         let mut runs = Vec::new();
         let mut entries = HashMap::new();
+        let mut menus = HashSet::new();
         for (index, node) in nodes.iter().enumerate() {
-            let mut out = map_node(node, instruments, &self.labels);
+            let shortcut = node
+                .keyboard_shortcut
+                .as_deref()
+                .or_else(|| commands.and_then(|commands| commands.shortcut(&node.key)));
+            let mut out = map_node(node, instruments, &self.labels, shortcut);
+            let menu = commands.is_some_and(|commands| commands.has_menu(&node.key));
+            if menu && node.actions.focus {
+                // Opened as the Menu key opens it (MK-23); never on a row
+                // under an open menu, which has no action (CM-17).
+                out.add_action(Action::ShowContextMenu);
+                menus.insert(ids[index]);
+            }
             if let Some(size) = set_sizes[index] {
                 out.set_size_of_set(size);
             }
@@ -306,6 +353,7 @@ impl AccessBridge {
         }
         self.runs = runs.iter().map(|(id, _)| *id).collect();
         self.entries = entries;
+        self.menus = menus;
         update.extend(runs);
         let focus = tree
             .and_then(AccessTree::focus)
@@ -327,7 +375,8 @@ impl AccessBridge {
     /// [`AccessAction::SetCaret`] (a selection that is not collapsed is
     /// refused: an entry has none), and `ReplaceSelectedText` with its
     /// text, as [`AccessAction::Insert`]. `SetValue` is refused: the host
-    /// owns the value.
+    /// owns the value. `ShowContextMenu` only on a row or tile given with
+    /// it, one that has a menu ([`AccessAction::ShowContextMenu`]).
     #[must_use]
     pub fn request(&self, request: &ActionRequest) -> Option<(&str, AccessAction)> {
         if request.target_tree != TreeId::ROOT {
@@ -341,6 +390,9 @@ impl AccessBridge {
             Action::ScrollIntoView => AccessAction::ScrollIntoView,
             Action::SetTextSelection => self.caret_request(request)?,
             Action::ReplaceSelectedText => self.insert_request(request)?,
+            Action::ShowContextMenu if self.menus.contains(&request.target_node) => {
+                AccessAction::ShowContextMenu
+            }
             _ => return None,
         };
         if self.runs.contains(&request.target_node) {
@@ -430,20 +482,35 @@ pub fn role(role: Role) -> AkRole {
         Role::Instrument => AkRole::Group,
         // A text entry (MUI-048), with its text run (MUI-057).
         Role::TextInput => AkRole::TextInput,
+        // The row menu and its items (MUI-068 CM-18).
+        Role::Menu => AkRole::Menu,
+        Role::MenuItem => AkRole::MenuItem,
+        // Why a revision closed the menu (CM-13): a polite live region.
+        Role::Status => AkRole::Status,
         // Role is non-exhaustive: text, and anything newer, is read as text.
         _ => AkRole::Label,
     }
 }
 
-/// One node, without its children.
-fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &AccessLabels) -> Node {
+/// One node, without its children, with its keyboard `shortcut`, if any
+/// (MUI-068 MK-21).
+fn map_node(
+    node: &AccessNode,
+    instruments: Option<&Instruments>,
+    labels: &AccessLabels,
+    shortcut: Option<&str>,
+) -> Node {
     if node.role == Role::Instrument {
         return map_instrument(node, instruments, labels);
     }
     let mut out = Node::new(role(node.role));
-    if node.role == Role::Text {
+    if matches!(node.role, Role::Text | Role::Status) {
         // A label's name is its value for AccessKit.
         out.set_value(node.name.clone());
+        if node.role == Role::Status {
+            // Said once, without moving the focus (CM-13).
+            out.set_live(Live::Polite);
+        }
     } else {
         if !node.name.is_empty() {
             out.set_label(node.name.clone());
@@ -477,6 +544,13 @@ fn map_node(node: &AccessNode, instruments: Option<&Instruments>, labels: &Acces
         if let Some(level) = node.level {
             said.push(format!("{} {level}", labels.level));
         }
+    }
+    if let Some(shortcut) = shortcut {
+        out.set_keyboard_shortcut(shortcut);
+        // AT-SPI gives every action an empty key binding
+        // (accesskit_atspi_common 0.21.2): the shortcut is said in the
+        // description too, until the atspi-probe shows it arrives (MK-22).
+        said.push(shortcut.to_owned());
     }
     if !said.is_empty() {
         out.set_description(said.join(&labels.separator));
@@ -618,6 +692,8 @@ fn set_bounds(out: &mut Node, node: &AccessNode) {
     }
 }
 
+#[cfg(test)]
+mod menu_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

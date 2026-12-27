@@ -71,6 +71,34 @@
 //! ([`Surface::key`]). Tiles are laid out by the host for
 //! [`Surface::tiles_size`].
 //!
+//! # Commands and the row menu (MUI-068)
+//!
+//! A screen may declare commands on its rows and tiles
+//! (`Document::with_item_commands`), standard commands
+//! (`Document::with_standard_commands`: Copy, Cut, Paste, Undo, Back,
+//! Forward) and shortcuts for its actions (`Document::with_shortcut`).
+//! The window decodes every key of the shortcut vocabulary with Control
+//! (Cmd on macOS), Alt and Shift ([`decode_command`], [`Platform`]), and
+//! [`Surface::key`] gives the checked intent a key is bound to, never the
+//! key: [`Input::Command`] for a command, [`Input::Select`] for an
+//! action, [`Input::Intent`] for Back and Forward. `manyui-raster` routes
+//! a command key with the core's `route_shortcut`, as the text console
+//! does, on the platform's keys ([`Platform::key_platform`]): on the frame
+//! presented and the focus drawn; a key held down acts once, since no
+//! auto-repeat names a command (IA-15), and a second press gives nothing
+//! until the host's next revision (MK-12a); held while edits are in
+//! flight, and in a text entry only with Control or Alt, or as a function
+//! key alone. Ctrl+C is Copy, never Interrupt, on a screen that
+//! declares Copy; Ctrl+Q always interrupts.
+//!
+//! Shift+F10, the Menu key, a right click (Ctrl+click on macOS,
+//! [`Surface::secondary_button`]) and assistive technology's
+//! `ShowContextMenu` open the menu of a row or tile, which
+//! `manyui-raster` draws in the frame and gives to AccessKit as a menu
+//! of menu items, each with its shortcut ([`access::Commands`]). The
+//! mouse's Back and Forward buttons are Back and Forward
+//! ([`Surface::standard_button`]).
+//!
 //! # Footnote and clipboard
 //!
 //! [`Surface::set_footnote`] puts a line of the host's under every screen
@@ -113,8 +141,9 @@
 //! frame is presented ([`Surface::accessibility`]) and the window gives it
 //! to AccessKit (AT-SPI on Linux) after every presented frame, focus
 //! following the controller's ([`access`]). What assistive technology asks
-//! (focus, click, expand, collapse, scroll into view) goes through the same
-//! gate as keys and clicks ([`Surface::access_action`]).
+//! (focus, click, expand, collapse, scroll into view, show a row's menu)
+//! goes through the same gate as keys and clicks
+//! ([`Surface::access_action`]).
 //!
 //! # Pen input (MUI-055)
 //!
@@ -161,9 +190,11 @@ pub mod theme;
 pub mod wheel;
 mod window;
 
-pub use access::{AccessAction, AccessBridge, AccessLabels, Instruments, Locale};
+pub use access::{AccessAction, AccessBridge, AccessLabels, Commands, Instruments, Locale};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
-pub use keys::{decode, decode_text, Key, KeyEvent, KeyFilter};
+pub use keys::{
+    decode, decode_command, decode_text, CommandKey, Key, KeyEvent, KeyFilter, Platform,
+};
 pub use pen::{PenEvent, PenPosition};
 pub use surface::{
     Collection, DrawError, Fit, Input, PlatformError, PresentError, PresentTarget, Presented,
