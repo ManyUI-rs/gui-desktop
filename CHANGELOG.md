@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `6487de2`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `a322b82`, the revision raster uses (one `manyui-core` per build): shortcut routing in the core, layout regions in the core (drawn stacked), `is_public_text`. Nothing drawn changes.
 - `manyui-raster` pinned at `a3d093f`, its row menu (MUI-068 stage 4, CM-18), and `manyui-core` and `manyui-gate` at `manyui-rs` `641a01a`, the row menu's model in `manyui-core` (one `manyui-core` per build). This window does not send the menu's keys or secondary click yet (stage 5), so the menu never opens here. Nothing drawn changes.
 - `manyui-raster` pinned at `main` `0079fc2`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `8335d89`, the revision raster uses (one `manyui-core` per build): the kitty keyboard protocol in `manyui-tui` (MUI-068 stage 3c), with no change to `manyui-core`. Nothing drawn changes.
 - `manyui-raster` pinned at `main` `be39e06`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `7784f53`, the revision raster uses (one `manyui-core` per build): shortcuts and the row menu in `manyui-tui` (MUI-068 stages 3a and 3b), and new `Labels` fields for shortcut keys and the menu, which `examples/instruments.rs`'s French labels now give. This window does not route or draw shortcuts or menus yet. Nothing drawn changes.
