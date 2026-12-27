@@ -97,3 +97,10 @@ name = "revision_focus"
 # KG-08d); its test checks that the first Enter on that cursor only
 # shows it and the next acts.
 test = true
+
+[[example]]
+name = "file_rows"
+# A file list with item commands, standard commands and a row menu
+# (MUI-068), for the hand test on Wayland, X11 and with Orca; its test
+# gives the keys and the menu headless.
+test = true
