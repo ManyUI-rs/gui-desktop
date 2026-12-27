@@ -23,16 +23,14 @@ pub(crate) enum Pointer {
 
 impl Pointer {
     /// Give the event to `surface`, at `now_ms` on a monotonic clock: a
-    /// move or a leave is hover only ([`Input::Ignored`]); a press and a
+    /// move or a leave is hover only ([`Input::Ignored`]), but a move that
+    /// drags a splitter ([`Surface::pointer_moved`]); a press and a
     /// release are [`Surface::button`]'s, and a secondary press
     /// [`Surface::secondary_button`]'s, hit-tested against the frame on
     /// screen and acting only through the gate.
     pub(crate) fn apply(self, surface: &mut Surface, now_ms: u64) -> Input {
         match self {
-            Self::Moved { x, y } => {
-                surface.pointer_moved(x, y);
-                Input::Ignored
-            }
+            Self::Moved { x, y } => surface.pointer_moved(x, y),
             Self::Left => {
                 surface.pointer_left();
                 Input::Ignored

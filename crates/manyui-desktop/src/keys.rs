@@ -9,6 +9,9 @@
 //! The same keys as the text console and KMS: the arrows, Page Up and
 //! Down, Home and End move or scroll; Enter activates; Tab and Shift+Tab
 //! move between zones; Escape cancels; Control+C or Control+Q interrupts.
+//! On a screen with layout regions (MUI-070), F6 and Shift+F6 move to the
+//! next and previous region, never on auto-repeat (LR-22); Control+F6 is
+//! left to the platform (LR-24).
 //! Backspace, Delete, Left, Right, Control+V and letters are the
 //! application's: the graphical controller does not take them
 //! ([`Key::raster`] is `None`).
@@ -79,6 +82,11 @@ pub enum Key {
     Paste,
     /// Escape: leave the screen.
     Cancel,
+    /// F6: the next layout region (MUI-070 LR-18); nothing on a screen
+    /// without regions.
+    NextRegion,
+    /// Shift+F6: the previous layout region.
+    PreviousRegion,
     /// Control+C or Control+Q: leave the program.
     Interrupt,
     /// An ASCII letter typed without Control, Alt or Super, in the case
@@ -104,13 +112,16 @@ impl Key {
             Key::PreviousZone => RasterKey::PreviousZone,
             Key::Cancel => RasterKey::Cancel,
             Key::Interrupt => RasterKey::Interrupt,
+            Key::NextRegion => RasterKey::NextRegion,
+            Key::PreviousRegion => RasterKey::PreviousRegion,
             Key::Left | Key::Right | Key::Back | Key::Delete | Key::Paste | Key::Letter(_) => {
                 return None;
             }
         })
     }
 
-    /// Whether an auto-repeat of this key may act: navigation keys only.
+    /// Whether an auto-repeat of this key may act: navigation keys only,
+    /// and never F6, a move between regions (MUI-070 LR-22).
     #[must_use]
     pub fn repeats(self) -> bool {
         matches!(
@@ -130,9 +141,10 @@ impl Key {
 }
 
 /// Decode a pressed key with the modifiers held; `None` for keys that mean
-/// nothing on a screen (function keys, dead keys, digits, punctuation,
-/// space, any key with Alt or Super, any key with Control but C, Q and
-/// V). What a key types in a text entry is [`decode_text`]'s.
+/// nothing on a screen (function keys but F6, dead keys, digits,
+/// punctuation, space, any key with Alt or Super, any key with Control but
+/// C, Q and V, Control+F6 included). What a key types in a text entry is
+/// [`decode_text`]'s.
 #[must_use]
 pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
     if modifiers.super_key() || modifiers.alt_key() {
@@ -163,6 +175,8 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
             NamedKey::Backspace => Key::Back,
             NamedKey::Delete => Key::Delete,
             NamedKey::Escape => Key::Cancel,
+            NamedKey::F6 if modifiers.shift_key() => Key::PreviousRegion,
+            NamedKey::F6 => Key::NextRegion,
             _ => return None,
         }),
         WinitKey::Character(text) => {
@@ -431,6 +445,27 @@ mod tests {
             Key::Letter('t'),
         ] {
             assert_eq!(key.raster(), None);
+        }
+    }
+
+    #[test]
+    fn f6_moves_between_regions_once_per_press() {
+        let f6 = named(NamedKey::F6);
+        assert_eq!(decode(&f6, NONE), Some(Key::NextRegion));
+        let previous = decode(&f6, ModifiersState::SHIFT);
+        assert_eq!(previous, Some(Key::PreviousRegion));
+        // Control+F6 is the platform's (MUI-070 LR-24); Alt+F6 too.
+        assert_eq!(decode(&f6, ModifiersState::CONTROL), None);
+        assert_eq!(decode(&f6, ModifiersState::ALT), None);
+        assert_eq!(decode(&named(NamedKey::F7), NONE), None);
+        assert_eq!(Key::NextRegion.raster(), Some(RasterKey::NextRegion));
+        let back = Key::PreviousRegion.raster();
+        assert_eq!(back, Some(RasterKey::PreviousRegion));
+        // Never on auto-repeat (LR-22).
+        let filter = KeyFilter::new();
+        for key in [Key::NextRegion, Key::PreviousRegion] {
+            assert_eq!(filter.accept(&event(key, false)), Some(key));
+            assert_eq!(filter.accept(&event(key, true)), None);
         }
     }
 

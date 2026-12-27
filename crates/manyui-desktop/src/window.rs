@@ -615,12 +615,14 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                 });
                 self.input(event_loop, input);
             }
-            // Hover only: the application is not asked.
+            // Hover only, the application not asked, but while a splitter
+            // is dragged (MUI-070 LR-26): it moves, and is drawn again.
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer(Pointer::Moved {
+                let control = self.pointer(Pointer::Moved {
                     x: position.x,
                     y: position.y,
                 });
+                self.after(event_loop, control);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer(Pointer::Left);
