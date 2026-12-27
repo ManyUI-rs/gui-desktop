@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `e9747c5`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `7a48de2`, the revision raster uses (one `manyui-core` per build): layout regions arranged in `manyui-tui` (MUI-070 step 3), and `Labels::regions` and `Labels::status`, set in the instruments example's French labels. Nothing drawn here changes.
 - `manyui-raster` pinned at `main` `7737c5d`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `1a0dba8` (one `manyui-core` per build): raster routes shortcuts with the core's `route_shortcut` (`RasterKey::Shortcut`, `Standard`, `StandardButton`, `KeyPlatform::MacOs`, `receivable`), which this window does not send yet; `Shortcut::is_reserved`. Nothing drawn changes.
 - `manyui-raster` pinned at `6487de2`, and `manyui-core` and `manyui-gate` at `manyui-rs` `main` `a322b82`, the revision raster uses (one `manyui-core` per build): shortcut routing in the core, layout regions in the core (drawn stacked), `is_public_text`. Nothing drawn changes.
 - `manyui-raster` pinned at `a3d093f`, its row menu (MUI-068 stage 4, CM-18), and `manyui-core` and `manyui-gate` at `manyui-rs` `641a01a`, the row menu's model in `manyui-core` (one `manyui-core` per build). This window does not send the menu's keys or secondary click yet (stage 5), so the menu never opens here. Nothing drawn changes.
