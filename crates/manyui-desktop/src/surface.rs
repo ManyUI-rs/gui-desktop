@@ -299,8 +299,9 @@ pub struct Surface {
     stroke_cache: usize,
     /// The widget ID of the focused text entry of the state keys act on.
     entry: Option<String>,
-    /// A key held while edits were in flight would now be given
-    /// ([`Self::release_held`]).
+    /// [`RasterKey::ReleaseHeld`] would now give something
+    /// ([`Self::release_held`]): a key held while edits were in flight,
+    /// or the select of the row a `need` asked for (MUI-026, MUI-027).
     releases: bool,
     /// The row menu is open in the state keys act on (MUI-068 CM-17).
     menu: bool,
@@ -1235,14 +1236,30 @@ impl Surface {
     /// The key held while edits were in flight (MUI-048 §4: Enter, or a
     /// press or Backspace that would act), once the host has answered
     /// every edit with a new revision: it acts now, on the value the
-    /// person sees. Call after each present that gave
-    /// [`Presented::Frame`], before the next key, as [`Self::run_queued`];
-    /// [`run`](crate::run) does. [`Input::Ignored`] when no key is held,
-    /// or while an edit is still unanswered. A key typed before it is
-    /// released drops it. A shortcut, a standard command's key or the
-    /// mouse's Back or Forward button held meanwhile (MUI-068 MK-03) is
-    /// held and given the same way, by the renderer, under the guards of
-    /// a shortcut (see [`Self::key`]); only the latest is kept.
+    /// person sees. Call after EVERY present that gave
+    /// [`Presented::Frame`], before the next key, as [`Self::run_queued`],
+    /// whether a key is held or not; [`run`](crate::run) does.
+    /// [`Input::Ignored`] when nothing is to be given, or while an edit is
+    /// still unanswered. A key typed before it is released drops it. A
+    /// shortcut, a standard command's key or the mouse's Back or Forward
+    /// button held meanwhile (MUI-068 MK-03) is held and given the same
+    /// way, by the renderer, under the guards of a shortcut (see
+    /// [`Self::key`]); only the latest is kept.
+    ///
+    /// Without a held key, it gives the select of the row a person's
+    /// `need` asked for (Page Down, End or Down past the rows a tree or
+    /// table holds), as [`Input::Intent`] with `ItemAction::Select`, once
+    /// the revision answering it holds that row and a frame of it has
+    /// shown the row focused (MUI-026, MUI-027): nothing else tells the
+    /// application where the focus went. Once only.
+    ///
+    /// `manyui-raster` asks a host to send `RasterKey::ReleaseHeld` after
+    /// every presented revision. Through the gate, a key that gives
+    /// nothing still marks the state moved, and Enter would wait for one
+    /// more frame; so the surface sends it whenever it would give
+    /// something, as read on a copy of the gate's controller after every
+    /// change, and otherwise gives [`Input::Ignored`] and leaves the gate
+    /// as it was.
     pub fn release_held(&mut self) -> Input {
         if !self.releases {
             return Input::Ignored;
@@ -1519,7 +1536,9 @@ impl Surface {
 struct EntryState {
     /// The widget ID of the focused text entry.
     focused: Option<String>,
-    /// A key held while edits were in flight would now be given.
+    /// [`RasterKey::ReleaseHeld`] would now give something: a key held
+    /// while edits were in flight, or the select of the row a `need` asked
+    /// for (MUI-026, MUI-027).
     releases: bool,
     /// The row menu is open (MUI-068 CM-17).
     menu: bool,
@@ -1527,9 +1546,10 @@ struct EntryState {
     splitter: bool,
 }
 
-/// The focused text entry of the state keys act on, whether a held key
-/// would now be released and whether the row menu is open, read on a copy
-/// of the gate's controller.
+/// The focused text entry of the state keys act on, whether
+/// [`RasterKey::ReleaseHeld`] would now give something (a held key, or
+/// the select of a row a `need` reached) and whether the row menu is
+/// open, read on a copy of the gate's controller.
 ///
 /// The gate never lends its controller, but each draw gets a copy
 /// (`ControllerGate::draw`): a draw whose closure returns an error leaves
@@ -1537,9 +1557,11 @@ struct EntryState {
 /// `d615274`, unchanged at `410082d`), so the copy can be read. It
 /// follows the document, as the next key would make the gate's controller
 /// do, and gives a held key only once every edit is answered
-/// (`RasterController::release`); then the same release through the gate
-/// gives that key. The renderer's own switch for text input is
-/// `RasterController::focused_entry`.
+/// (`RasterController::release`), else the select of the row a `need`
+/// asked for once a presented frame of the revision answering it shows
+/// that row (MUI-026, MUI-027); then the same release through the gate
+/// gives that key or that select. The renderer's own switch for text
+/// input is `RasterController::focused_entry`.
 fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
     let mut state = None;
     let _ = gate.draw(|draft| -> Result<(RasterPage, ()), ()> {
@@ -1549,10 +1571,12 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
         // Open before a held key is released: the next key is the menu's.
         let menu = controller.menu_target().is_some();
         let splitter = matches!(controller.focus(), Some(Target::Splitter(_)));
-        let _ = controller.release(document);
+        let given = controller.release(document);
+        let released = held && controller.held_key().is_none();
+        let reached = matches!(given, Ok(outcome) if outcome != RasterOutcome::Continue);
         state = Some(EntryState {
             focused: controller.focused_entry().map(str::to_owned),
-            releases: held && controller.held_key().is_none(),
+            releases: released || reached,
             menu,
             splitter,
         });
@@ -1562,10 +1586,17 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
 }
 
 /// Whether the state keys act on is read for `document` after each change
-/// ([`Surface::refresh_entry`]): it has a text entry, a row menu or layout
-/// regions, whose splitters take Left and Right.
+/// ([`Surface::refresh_entry`]): it has a text entry, a row menu, layout
+/// regions, whose splitters take Left and Right, or a tree or table, whose
+/// `need` may be reached by a later revision (MUI-026, MUI-027).
 fn probed(document: &Document) -> bool {
-    document.has_entry() || has_menus(document) || !document.regions().is_empty()
+    document.has_entry()
+        || has_menus(document)
+        || !document.regions().is_empty()
+        || document
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::Tree { .. } | Widget::Table { .. }))
 }
 
 fn from_gate(error: GateError) -> ShowError {

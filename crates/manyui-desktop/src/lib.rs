@@ -69,7 +69,10 @@
 //! whole and in view. While one has the focus it also takes Left and
 //! Right, `s` and `S` on a table, and Backspace on tiles
 //! ([`Surface::key`]). Tiles are laid out by the host for
-//! [`Surface::tiles_size`].
+//! [`Surface::tiles_size`]. When the revision answering a `need` holds the
+//! row it asked for, the focus goes there, and [`Surface::release_held`],
+//! called after every frame presented, gives that row's select once a
+//! frame has shown it (MUI-026, MUI-027).
 //!
 //! # Commands and the row menu (MUI-068)
 //!

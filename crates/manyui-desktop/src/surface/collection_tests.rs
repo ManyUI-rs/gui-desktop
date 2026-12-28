@@ -9,6 +9,7 @@ use super::tests::{frame, key, Memory};
 use super::*;
 use manyui_core::{
     Align, Choice, Column, ItemAction, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
+    Window,
 };
 
 use crate::clipboard::{Clipboard, ClipboardFailed, CopyError};
@@ -430,6 +431,83 @@ fn missing_glyphs_are_the_hosts_choice_from_the_start_and_on_request() {
     refusing.resize(800, 600, 1.0);
     refusing.show(names).unwrap();
     assert!(refusing.draw(&Labels::english()).is_err());
+}
+
+/// `count` rows of a table of `total`, from `offset`, in revision
+/// `revision`, with the host's focused row, if any.
+fn files(count: u64, offset: u64, total: u64, revision: u64, focused: Option<&str>) -> Document {
+    let rows = (offset..offset + count)
+        .map(|n| TableRow {
+            id: format!("r{n}"),
+            cells: vec![format!("file-{n}.txt"), format!("{n} kB")],
+        })
+        .collect();
+    Document::new(
+        "files".into(),
+        "Files".into(),
+        group(vec![Widget::Table {
+            id: "t".into(),
+            columns: vec![column("Name"), column("Size")],
+            sort: None,
+            rows,
+            window: Some(Window { offset, total }),
+            focused: focused.map(Into::into),
+        }]),
+    )
+    .unwrap()
+    .with_revision(revision)
+}
+
+/// MUI-026, MUI-027: when the revision answering a person's `need` holds
+/// the row it asked for, `release_held`, called after every frame
+/// presented with no key held, gives that row's select once a frame of
+/// that revision is presented; once, and never when the host's focus is
+/// that row. With nothing to give, it leaves the gate open to an action.
+#[test]
+fn a_need_answered_selects_the_row_it_asked_for_after_the_frame() {
+    let (mut surface, mut target) = shown(files(256, 0, 2000, 1, None));
+    assert_eq!(surface.focused_item(), Some(("t", "r0")));
+    assert!(matches!(
+        action(&surface.key(key(Key::End))),
+        Some(ItemAction::Need { .. })
+    ));
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    // Nothing to give: the gate is left as it was, an action still acts.
+    assert!(surface.can_act());
+    // A revision that does not hold it yet: nothing said.
+    surface.show(files(256, 0, 2000, 2, None)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    assert!(surface.can_act());
+    // The answer: not before a frame of it is presented.
+    surface.show(files(256, 1744, 2000, 3, None)).unwrap();
+    assert_eq!(surface.release_held(), Input::Ignored);
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.focused_item(), Some(("t", "r1999")));
+    let Input::Intent(intent) = surface.release_held() else {
+        panic!("no select of the row reached");
+    };
+    assert_eq!(intent.action, ItemAction::Select("r1999".into()));
+    assert_eq!((intent.widget.as_str(), intent.revision), ("t", Some(3)));
+    assert!(surface
+        .document()
+        .unwrap()
+        .check_item_intent(&intent)
+        .is_ok());
+    // Once.
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    // The host focused that row in its answer: it knows, nothing is said.
+    let (mut surface, mut target) = shown(files(256, 0, 2000, 1, None));
+    surface.key(key(Key::End));
+    frame(&mut surface, &mut target);
+    surface
+        .show(files(256, 1744, 2000, 2, Some("r1999")))
+        .unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.focused_item(), Some(("t", "r1999")));
+    assert_eq!(surface.release_held(), Input::Ignored);
 }
 
 #[derive(Clone, Default)]

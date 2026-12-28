@@ -171,6 +171,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `main` `f513e2e`, the merge of
+  `focus-fixes` (MUI-026, MUI-027); `manyui-core` and `manyui-gate` stay
+  at `manyui-rs` `e1687ec`, the revision raster uses (one `manyui-core`
+  per build; `Cargo.lock` changes only in the pinned revision). A text
+  entry a revision removes or disables is kept by ID, and a letter alone
+  acts on nothing meanwhile; the cursor it leaves is first confirmed. The
+  wheel asks for rows past a windowed tree or table at the end of the
+  page. When the revision answering a person's `need` holds the row it
+  asked for, `RasterKey::ReleaseHeld` gives that row's select, which a
+  host must send after every presented revision, even when no key is
+  held. `Surface::release_held` now does so: after every frame presented
+  (`run` calls it), it gives the key held behind edits, as before, or
+  that select, as `Input::Intent` with `ItemAction::Select`, once a
+  frame of that revision has shown the row focused, once, and never when
+  the host's focus is that row. Before, it sent `ReleaseHeld` only when a
+  key was held, so the select never came. The state is read on a copy of
+  the gate's controller, now also for a document with a tree or table,
+  and `ReleaseHeld` goes through the gate only when it gives something:
+  given nothing, it would mark the state moved and make Enter wait for
+  one more frame.
 - `manyui-raster` pinned at `main` `9541878`, and `manyui-core` and
   `manyui-gate` (and raster's `manyui-cli`) at `manyui-rs` `main`
   `e1687ec`, the revision raster uses (one `manyui-core` per build;
