@@ -459,8 +459,11 @@ impl<A: Application> Handler<A> {
                 self.publish();
             }
             if presented == Ok(Presented::Frame) {
-                // A key held while edits were in flight, now answered,
-                // then an action of assistive technology.
+                // After every frame presented, whether a key is held or
+                // not: a key held while edits were in flight, now
+                // answered, or the select of the row a need reached
+                // (MUI-026, MUI-027); then an action of assistive
+                // technology.
                 queued = self.surface.release_held();
                 if queued == Input::Ignored {
                     queued = self.surface.run_queued();

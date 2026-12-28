@@ -171,6 +171,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `main` `f513e2e`, the merge of
+  `focus-fixes` (MUI-026, MUI-027); `manyui-core` and `manyui-gate` stay
+  at `manyui-rs` `e1687ec`, the revision raster uses (one `manyui-core`
+  per build; `Cargo.lock` changes only in the pinned revision). A text
+  entry a revision removes or disables is kept by ID, and a letter alone
+  acts on nothing meanwhile; the cursor it leaves is first confirmed. The
+  wheel asks for rows past a windowed tree or table at the end of the
+  page. When the revision answering a person's `need` holds the row it
+  asked for, `RasterKey::ReleaseHeld` gives that row's select; raster
+  asks hosts to send it after every presented revision, even when no key
+  is held. `Surface::release_held` is called after every frame presented
+  (`run` calls it). It probes a copy of the gate's controller, now also
+  for a document with a tree or table, and sends `ReleaseHeld` through
+  the gate only when that gives something other than `Continue`: the key
+  held behind edits, as before, or the reached row's select, as
+  `Input::Intent` with `ItemAction::Select`, once a frame of that
+  revision has shown the row focused, once, and never when the host's
+  focus is that row. Otherwise it gives `Input::Ignored` and leaves the
+  gate as it was: a key the gate accepts, even one giving nothing, marks
+  its state moved and would make Enter wait for one more frame. Before,
+  it sent `ReleaseHeld` only when a key was held, so the select never
+  came. A person who leaves the table before the answer is presented and
+  comes back gets that select once the frame showing the row back in the
+  table is presented, late but needed: the host would otherwise still
+  believe the focus on the row it had.
 - `manyui-raster` pinned at `main` `9541878`, and `manyui-core` and
   `manyui-gate` (and raster's `manyui-cli`) at `manyui-rs` `main`
   `e1687ec`, the revision raster uses (one `manyui-core` per build;
