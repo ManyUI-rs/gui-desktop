@@ -99,6 +99,21 @@
 //! mouse's Back and Forward buttons are Back and Forward
 //! ([`Surface::standard_button`]).
 //!
+//! # Layout regions (MUI-070)
+//!
+//! A document whose regions the host marks (`Document::with_regions`) is
+//! arranged by `manyui-raster` under the desktop's rule: side by side from
+//! 960 logical pixels, `Main` keeping 320, one region at a time below,
+//! the others named by the region bar. F6 and Shift+F6 move between
+//! regions ([`Key::NextRegion`]). The person resizes a sidebar by dragging
+//! its splitter, with Left and Right once a click focused it, or through
+//! assistive technology, and collapses it with a double click or Enter;
+//! each move gives [`Input::Split`] once, checked against the document
+//! shown, which the host may keep and give back as a `SplitHint`. A
+//! resize keeps the sidebars' widths and sends nothing. Each region is an
+//! AccessKit landmark named by its label, each splitter a `Splitter` with
+//! its width as value ([`access`]).
+//!
 //! # Footnote and clipboard
 //!
 //! [`Surface::set_footnote`] puts a line of the host's under every screen

@@ -9,6 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Layout regions (MUI-070 step 4). `manyui-raster` arranges a document
+  with regions under the desktop's rule (`SideBySide::Expanded`, set on
+  every canvas): side by side from 960 logical pixels, `Main` keeping
+  320, one region at a time below that, the others named by the region
+  bar, whose buttons show their region. F6 and Shift+F6
+  (`Key::NextRegion`, `Key::PreviousRegion`) move between regions, never
+  on auto-repeat (LR-22), also from a text entry; Control+F6 and Alt+F6
+  stay the platform's (LR-24). A press on a splitter focuses it and
+  starts a drag: each pointer move (`Surface::pointer_moved`, which now
+  returns an `Input`) moves it as renderer state, nothing reaching the
+  application, and the window draws again (LR-26); the release gives
+  `Input::Split` once, if it moved, checked against the document shown,
+  never a click (LR-27). A click without a move gives nothing, a double
+  click collapses its region (LR-31). Focused, Left and Right move it by
+  16 logical pixels and Enter collapses its region; Tab goes back where
+  the focus came from (LR-30). `Input::Split` is a preference: the
+  application may keep it and give it back as a `SplitHint`; it is never
+  held behind edits. A resize keeps each sidebar's width in logical
+  pixels, gives `Main` the rest and sends nothing (LR-29): the split is
+  the controller's, which a new canvas keeps.
+- Layout regions for assistive technology (MUI-070 §7). Each region is
+  an AccessKit landmark named by its label, `Toolbar`, `Navigation`,
+  `Main` or `Complementary`, never with a role description (LR-33,
+  LR-34a); the pinned `accesskit_atspi_common` 0.21.2 gives all but
+  `Toolbar` one AT-SPI `Landmark` without `xml-roles`, so a person tells
+  them apart by name. The footer is a `Group` named by `Labels::status`,
+  the region bar a `Group` of buttons. Each splitter is a vertical
+  `Splitter` (AT-SPI `Separator`) whose numeric value is its region's
+  width in logical pixels, with its least and greatest width and a step
+  of 16, taking `SetValue`, `Increment` and `Decrement`
+  (`AccessAction::SetValue`, `AccessAction::Increment`,
+  `AccessAction::Decrement`; AT-SPI reaches `SetValue` through its Value
+  interface), each giving `Input::Split` at once without moving the
+  focus (LR-30). `SetValue` stays refused everywhere else.
+- The `regions` example: a file browser with a path bar, places, files,
+  a preview that follows the file focused and a status footer, which
+  keeps each width the person gives and gives it back as a hint, for the
+  hand test and the Orca run.
 - Commands on rows and tiles, standard commands and shortcuts (MUI-068
   stage 5). The window decodes F1 to F12, Delete, Insert, letters and
   digits with Ctrl (Cmd on macOS), Alt and Shift (`decode_command`,
@@ -133,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `cb31f34` (branch `layout-regions`): layout
+  regions arranged side by side and one at a time, splitters and
+  `SplitIntent`, F6, landmarks (MUI-070 step 4). `manyui-core` and
+  `manyui-gate` stay at `manyui-rs` `main` `8249789`; `Cargo.lock`
+  changes only in the pinned revision. Breaking: `Input` gains `Split`,
+  `Key` gains `NextRegion` and `PreviousRegion`, `AccessAction` gains
+  `SetValue`, `Increment` and `Decrement`, and `Surface::pointer_moved`
+  returns an `Input`.
 - Which keys a screen binds is the core's rule (MUI-068 MK-16, MK-16a):
   `manyui_core::ShortcutBindings`, through `manyui_raster::shortcut_bindings`
   with the renderer's platform, with the focus of the state keys act on.

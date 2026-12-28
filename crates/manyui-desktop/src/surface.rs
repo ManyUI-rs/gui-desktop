@@ -38,15 +38,34 @@
 //! secondary click ([`Surface::secondary_button`]) open the row menu,
 //! which the renderer draws and whose chosen entry is [`Input::Command`].
 //! See the `commands` module for the rules a command key follows.
+//!
+//! # Layout regions (MUI-070)
+//!
+//! A document with regions is arranged by the renderer under the
+//! desktop's rule ([`SideBySide::Expanded`]): side by side from 960
+//! logical pixels, `Main` keeping 320, one region at a time below that.
+//! F6 and Shift+F6 ([`Key::NextRegion`], [`Key::PreviousRegion`]) move
+//! between regions. A press on a splitter focuses it and starts a drag:
+//! each pointer move ([`Surface::pointer_moved`]) moves it as renderer
+//! state, and the release gives [`Input::Split`] once, if it moved,
+//! checked against the document shown (LR-26, LR-27); a double click
+//! collapses its region (LR-31). Focused, Left and Right move it by
+//! 16 logical pixels and Enter collapses its region; assistive technology
+//! sets its width or steps it ([`AccessAction::SetValue`],
+//! [`AccessAction::Increment`], [`AccessAction::Decrement`], LR-30). A
+//! resize keeps each sidebar's width in logical pixels and gives `Main`
+//! the rest, and sends nothing (LR-29): the split is the controller's,
+//! which a new canvas keeps.
 
 use manyui_core::{
     has_menus, is_public_text, CommandIntent, Document, EntryIntent, ItemIntent, Labels, Select,
-    TextEdit, Widget,
+    SplitIntent, TextEdit, Widget,
 };
 use manyui_raster::{
     AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
     GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
-    RasterPage, Scale, StrokeCacheStats, Target, Targets, MAX_STROKE_CACHE_AREAS,
+    RasterPage, Scale, SideBySide, SplitMove, StrokeCacheStats, Target, Targets,
+    MAX_STROKE_CACHE_AREAS,
 };
 
 use crate::access::{AccessAction, Commands, Instruments, Locale};
@@ -61,6 +80,10 @@ mod commands;
 
 /// Lines of body text assumed before any frame is presented.
 const DEFAULT_LINE: u32 = 24;
+
+/// How far beyond the window a drag's column is taken, in physical pixels:
+/// the splitter stops at its bounds long before.
+const DRAG_LIMIT: f64 = 1_000_000.0;
 
 /// The ID of the footnote's text in the footer of a document shown.
 pub const FOOTNOTE_ID: &str = "manyui.desktop.footnote";
@@ -201,6 +224,14 @@ pub enum Input {
     /// its own document (`Document::check_command_intent`) and decides;
     /// it is never an operation done.
     Command(CommandIntent),
+    /// The person moved or collapsed a splitter between layout regions
+    /// (MUI-070 LR-27), already checked against the document shown
+    /// (`Document::check_split_intent`): once when a drag ends, and at
+    /// once for a key or assistive technology's move. A preference, never
+    /// a decision: the application may keep it and give it back as a
+    /// `SplitHint` in later documents (LR-28). Never held, and never
+    /// refused for an older revision of the same screen.
+    Split(SplitIntent),
     /// Escape, or the Back button: leave the screen.
     Cancel,
     /// Control+C or Control+Q; never Control+C on a screen that declares
@@ -273,6 +304,13 @@ pub struct Surface {
     releases: bool,
     /// The row menu is open in the state keys act on (MUI-068 CM-17).
     menu: bool,
+    /// A splitter has the focus in the state keys act on (MUI-070 LR-30):
+    /// Left and Right move it.
+    splitter: bool,
+    /// The primary button went down on a splitter and is held: pointer
+    /// moves drag it (MUI-070 LR-26). Holds the column the last move took
+    /// it to, once one did.
+    drag: Option<Option<i32>>,
     /// The platform whose keys are decoded, routed and hinted.
     platform: Platform,
     /// What the document drawn on screen declares of commands, published
@@ -333,6 +371,8 @@ impl Surface {
             entry: None,
             releases: false,
             menu: false,
+            splitter: false,
+            drag: None,
             platform: Platform::current(),
             commands: None,
         })
@@ -884,9 +924,14 @@ impl Surface {
     /// place ([`Input::Entry`] with `Caret(To(n))`, bound to the revision
     /// shown), and an insert is typing that text: at once when the entry
     /// has the focus, else once a presented frame shows it focused, as a
-    /// click. Its value is never set whole: the host owns it. Anything
-    /// else, a node without a target, or one not in the tree on screen, is
-    /// [`Input::Ignored`].
+    /// click. Its value is never set whole: the host owns it.
+    ///
+    /// On a splitter between layout regions (MUI-070 LR-30), setting the
+    /// value gives its region that width in logical pixels, clamped to its
+    /// bounds, and increment and decrement widen and narrow it by one
+    /// step: each gives [`Input::Split`] at once, without moving the
+    /// focus. Anything else, a node without a target, or one not in the
+    /// tree on screen, is [`Input::Ignored`].
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
         self.queued = None;
         self.clicks.reset();
@@ -934,6 +979,25 @@ impl Surface {
                     self.queued = Some((key.to_owned(), show));
                 }
                 return input;
+            }
+            AccessAction::SetValue(pixels) => {
+                // A splitter's width (MUI-070 LR-30): its intent at once.
+                return match target {
+                    Target::Splitter(region) if node.actions.adjust => {
+                        let pixels = *pixels;
+                        self.handle(RasterKey::Split(SplitMove::Set { region, pixels }))
+                    }
+                    _ => Input::Ignored,
+                };
+            }
+            AccessAction::Increment | AccessAction::Decrement => {
+                let larger = action == AccessAction::Increment;
+                return match target {
+                    Target::Splitter(region) if node.actions.adjust => {
+                        self.handle(RasterKey::Split(SplitMove::Step { region, larger }))
+                    }
+                    _ => Input::Ignored,
+                };
             }
             AccessAction::SetCaret(caret) => {
                 return match target {
@@ -1090,7 +1154,8 @@ impl Surface {
         };
         self.queued = None;
         self.clicks.reset();
-        match key.raster().or_else(|| self.collection_key(key)) {
+        let raster = key.raster().or_else(|| self.collection_key(key));
+        match raster.or_else(|| self.splitter_key(key)) {
             Some(raster) => self.handle(raster),
             // Every key is the open menu's (CM-17).
             None if self.menu => Input::Ignored,
@@ -1108,6 +1173,16 @@ impl Surface {
             (Key::Back, Collection::Tiles) => Some(RasterKey::ZoomOut),
             (Key::Letter('s'), Collection::Table) => Some(RasterKey::SortNext),
             (Key::Letter('S'), Collection::Table) => Some(RasterKey::SortReverse),
+            _ => None,
+        }
+    }
+
+    /// The controller's key for Left and Right while a splitter has the
+    /// focus (MUI-070 LR-30): they move it.
+    fn splitter_key(&self, key: Key) -> Option<RasterKey> {
+        match key {
+            Key::Left if self.splitter => Some(RasterKey::Left),
+            Key::Right if self.splitter => Some(RasterKey::Right),
             _ => None,
         }
     }
@@ -1195,11 +1270,29 @@ impl Surface {
     }
 
     /// The pointer moved to (`x`, `y`), in physical pixels of the window.
-    pub fn pointer_moved(&mut self, x: f64, y: f64) {
+    /// Hover only, [`Input::Ignored`], unless the primary button is held
+    /// since a press on a splitter (MUI-070 LR-26): then the splitter
+    /// follows the pointer, as renderer state that reaches nothing of the
+    /// application's, and the surface draws again ([`Input::Redraw`]).
+    pub fn pointer_moved(&mut self, x: f64, y: f64) -> Input {
         self.pointer = self.size().and_then(|(width, height)| {
             let inside = x >= 0.0 && y >= 0.0 && x < f64::from(width) && y < f64::from(height);
             inside.then_some((x as u32, y as u32))
         });
+        if self.drag.is_none() || !x.is_finite() {
+            return Input::Ignored;
+        }
+        // Beyond the window's edge too: the splitter stops at its bounds.
+        // Rounded and clamped first: the cast neither wraps nor overflows.
+        #[allow(clippy::cast_possible_truncation)]
+        let x = x.round().clamp(-DRAG_LIMIT, DRAG_LIMIT) as i32;
+        match self.handle(RasterKey::Split(SplitMove::Drag(x))) {
+            Input::Refused(_) => Input::Ignored,
+            input => {
+                self.drag = Some(Some(x));
+                input
+            }
+        }
     }
 
     /// The pointer left the window.
@@ -1211,15 +1304,39 @@ impl Surface {
     /// monotonic clock. A press focuses the target under the pointer; a
     /// release on the same target acts on a button, or on a row clicked
     /// twice (MUI-052). Hit-tested against the frame on screen only.
+    ///
+    /// A press on a splitter between layout regions focuses it and starts
+    /// a drag ([`Self::pointer_moved`]); the release after a drag ends it
+    /// and gives its [`Input::Split`], never a click; after no drag, two
+    /// clicks collapse the splitter's region (MUI-070 LR-27, LR-31).
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
         let target = self.pointed();
         self.queued = None;
+        if !pressed {
+            if let Some(last) = self.drag.take() {
+                // The end of a drag: at the pointer's column, or where the
+                // last move left it when released outside the window.
+                let at = self.pointer.and_then(|(x, _)| i32::try_from(x).ok());
+                let x = at.or(last).unwrap_or_default();
+                let drop = self.handle(RasterKey::Split(SplitMove::Drop(x)));
+                if last.is_some() {
+                    self.clicks.reset();
+                    return drop;
+                }
+            }
+        }
         let key = if pressed {
+            self.drag = None;
             self.clicks.press(target, now_ms)
         } else {
             self.clicks.release(target, now_ms)
         };
-        key.map_or(Input::Ignored, |key| self.handle(key))
+        let input = key.map_or(Input::Ignored, |key| self.handle(key));
+        let splitter = matches!(target, Some(Target::Splitter(_)));
+        if pressed && splitter && !matches!(input, Input::Refused(_) | Input::Ignored) {
+            self.drag = Some(None);
+        }
+        input
     }
 
     /// Wheel steps, positive away from the user.
@@ -1287,6 +1404,10 @@ impl Surface {
                     self.redraw = true;
                     Input::Command(intent)
                 }
+                RasterOutcome::Split(intent) => {
+                    self.redraw = true;
+                    Input::Split(intent)
+                }
                 _ => {
                     self.redraw = true;
                     Input::Redraw
@@ -1311,6 +1432,7 @@ impl Surface {
         self.entry = state.focused;
         self.releases = state.releases;
         self.menu = state.menu;
+        self.splitter = state.splitter;
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -1324,6 +1446,7 @@ impl Surface {
             self.clicks.reset();
             self.wheel.reset();
             self.queued = None;
+            self.drag = None;
         }
     }
 
@@ -1368,6 +1491,9 @@ impl Surface {
             // the platform's keys: Ctrl+C (Cmd+C) for Copy on a screen that
             // declares it (MUI-068 SC-05, SC-06).
             renderer.set_key_platform(keys);
+            // Layout regions side by side from MUI-044's expanded class,
+            // 960 logical pixels, `Main` keeping 320 (MUI-070 §4).
+            renderer.set_side_by_side(SideBySide::Expanded);
             Some(renderer)
         });
         self.history.reset();
@@ -1376,6 +1502,9 @@ impl Surface {
         self.instruments = None;
         self.locale = None;
         self.commands = None;
+        // A new canvas: no drag goes on from the old one. The splits are
+        // the controller's, kept (MUI-070 LR-29).
+        self.drag = None;
         let size = self.size();
         self.pointer = self
             .pointer
@@ -1394,6 +1523,8 @@ struct EntryState {
     releases: bool,
     /// The row menu is open (MUI-068 CM-17).
     menu: bool,
+    /// A splitter between layout regions has the focus (MUI-070 LR-30).
+    splitter: bool,
 }
 
 /// The focused text entry of the state keys act on, whether a held key
@@ -1417,11 +1548,13 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
         let held = controller.held_key().is_some();
         // Open before a held key is released: the next key is the menu's.
         let menu = controller.menu_target().is_some();
+        let splitter = matches!(controller.focus(), Some(Target::Splitter(_)));
         let _ = controller.release(document);
         state = Some(EntryState {
             focused: controller.focused_entry().map(str::to_owned),
             releases: held && controller.held_key().is_none(),
             menu,
+            splitter,
         });
         Err(())
     });
@@ -1429,9 +1562,10 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
 }
 
 /// Whether the state keys act on is read for `document` after each change
-/// ([`Surface::refresh_entry`]): it has a text entry or a row menu.
+/// ([`Surface::refresh_entry`]): it has a text entry, a row menu or layout
+/// regions, whose splitters take Left and Right.
 fn probed(document: &Document) -> bool {
-    document.has_entry() || has_menus(document)
+    document.has_entry() || has_menus(document) || !document.regions().is_empty()
 }
 
 fn from_gate(error: GateError) -> ShowError {
@@ -1476,6 +1610,8 @@ mod collection_tests;
 mod command_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod region_tests;
 #[cfg(test)]
 mod stroke_tests;
 #[cfg(test)]

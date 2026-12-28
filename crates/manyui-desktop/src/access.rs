@@ -45,12 +45,26 @@
 //! a menu is a polite `Status`, said once. An action's shortcut is its
 //! node's keyboard shortcut too, and a row or tile with a menu takes
 //! `ShowContextMenu`, which opens it as the Menu key does ([`Commands`]).
+//!
+//! Layout regions (MUI-070 §7): each region is a landmark named by its
+//! label, `Toolbar`, `Navigation`, `Main` or `Complementary`, never with a
+//! role description, which the pinned AT-SPI adapter would turn into
+//! `Extended` (LR-33, LR-34a); that adapter gives every landmark role one
+//! AT-SPI `Landmark` without `xml-roles`, so a person tells them apart by
+//! name. The footer is a `Group` named by `Labels::status`, not a
+//! landmark, and the region bar a `Group` of buttons. Each splitter is a
+//! vertical `Splitter` (AT-SPI `Separator`) whose numeric value is its
+//! region's width in logical pixels, with its least and greatest width
+//! and its step, and which takes `SetValue`, `Increment` and `Decrement`
+//! ([`AccessAction::SetValue`], [`AccessAction::Increment`],
+//! [`AccessAction::Decrement`], LR-30); AT-SPI reaches `SetValue` through
+//! its Value interface.
 
 use std::collections::{HashMap, HashSet};
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Rect, Role as AkRole,
-    SortDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Invalid, Live, Node, NodeId, Orientation, Rect,
+    Role as AkRole, SortDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use manyui_raster::{AccessNode, AccessTree, Role};
 
@@ -90,6 +104,13 @@ pub enum AccessAction {
     /// Open the menu of a row or tile (MUI-068 MK-23), as the Menu key
     /// does on it once it has the focus.
     ShowContextMenu,
+    /// Give a splitter's region this width, in logical pixels (MUI-070
+    /// LR-30): clamped to the splitter's bounds, it gives a split intent.
+    SetValue(u16),
+    /// Widen a splitter's region by one step (LR-30).
+    Increment,
+    /// Narrow a splitter's region by one step (LR-30).
+    Decrement,
 }
 
 /// The words the bridge adds to what the document says, in the host's
@@ -190,6 +211,9 @@ pub struct AccessBridge {
     /// The rows and tiles of the last tree given that have a menu
     /// (MUI-068 MK-23): only they take `ShowContextMenu`.
     menus: HashSet<NodeId>,
+    /// The splitters of the last tree given (MUI-070 LR-30): only they
+    /// take `SetValue`, `Increment` and `Decrement`.
+    adjustable: HashSet<NodeId>,
     next: u64,
 }
 
@@ -206,6 +230,7 @@ impl AccessBridge {
             runs: HashSet::new(),
             entries: HashMap::new(),
             menus: HashSet::new(),
+            adjustable: HashSet::new(),
             next: 0,
         }
     }
@@ -268,6 +293,7 @@ impl AccessBridge {
             self.runs.clear();
             self.entries.clear();
             self.menus.clear();
+            self.adjustable.clear();
             self.keep(&[WINDOW]);
             let mut window = Node::new(AkRole::Window);
             window.set_label(self.title.clone());
@@ -296,6 +322,7 @@ impl AccessBridge {
         let mut runs = Vec::new();
         let mut entries = HashMap::new();
         let mut menus = HashSet::new();
+        let mut adjustable = HashSet::new();
         for (index, node) in nodes.iter().enumerate() {
             let shortcut = node
                 .keyboard_shortcut
@@ -308,6 +335,9 @@ impl AccessBridge {
                 // under an open menu, which has no action (CM-17).
                 out.add_action(Action::ShowContextMenu);
                 menus.insert(ids[index]);
+            }
+            if node.actions.adjust && node.value_range.is_some() {
+                adjustable.insert(ids[index]);
             }
             if let Some(size) = set_sizes[index] {
                 out.set_size_of_set(size);
@@ -354,6 +384,7 @@ impl AccessBridge {
         self.runs = runs.iter().map(|(id, _)| *id).collect();
         self.entries = entries;
         self.menus = menus;
+        self.adjustable = adjustable;
         update.extend(runs);
         let focus = tree
             .and_then(AccessTree::focus)
@@ -376,7 +407,10 @@ impl AccessBridge {
     /// refused: an entry has none), and `ReplaceSelectedText` with its
     /// text, as [`AccessAction::Insert`]. `SetValue` is refused: the host
     /// owns the value. `ShowContextMenu` only on a row or tile given with
-    /// it, one that has a menu ([`AccessAction::ShowContextMenu`]).
+    /// it, one that has a menu ([`AccessAction::ShowContextMenu`]). On a
+    /// splitter (MUI-070 LR-30), and only there, `SetValue` with a finite
+    /// number, rounded to a whole logical pixel
+    /// ([`AccessAction::SetValue`]), `Increment` and `Decrement`.
     #[must_use]
     pub fn request(&self, request: &ActionRequest) -> Option<(&str, AccessAction)> {
         if request.target_tree != TreeId::ROOT {
@@ -392,6 +426,15 @@ impl AccessBridge {
             Action::ReplaceSelectedText => self.insert_request(request)?,
             Action::ShowContextMenu if self.menus.contains(&request.target_node) => {
                 AccessAction::ShowContextMenu
+            }
+            Action::SetValue if self.adjustable.contains(&request.target_node) => {
+                width_request(request)?
+            }
+            Action::Increment if self.adjustable.contains(&request.target_node) => {
+                AccessAction::Increment
+            }
+            Action::Decrement if self.adjustable.contains(&request.target_node) => {
+                AccessAction::Decrement
             }
             _ => return None,
         };
@@ -450,6 +493,21 @@ impl AccessBridge {
     }
 }
 
+/// The width `request` gives a splitter's region: a finite number, rounded
+/// to a whole logical pixel within what a width can be.
+fn width_request(request: &ActionRequest) -> Option<AccessAction> {
+    let Some(ActionData::NumericValue(value)) = request.data else {
+        return None;
+    };
+    if !value.is_finite() {
+        return None;
+    }
+    // Rounded and clamped first: the cast neither wraps nor loses a sign.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixels = value.round().clamp(0.0, f64::from(u16::MAX)) as u16;
+    Some(AccessAction::SetValue(pixels))
+}
+
 fn tree_info(root: NodeId) -> TreeInfo {
     let mut info = TreeInfo::new(root);
     info.toolkit_name = Some("ManyUI-rs".into());
@@ -487,6 +545,13 @@ pub fn role(role: Role) -> AkRole {
         Role::MenuItem => AkRole::MenuItem,
         // Why a revision closed the menu (CM-13): a polite live region.
         Role::Status => AkRole::Status,
+        // Layout regions' landmarks and splitters (MUI-070 LR-30, LR-33):
+        // never a role description (LR-34a).
+        Role::Toolbar => AkRole::Toolbar,
+        Role::Navigation => AkRole::Navigation,
+        Role::Main => AkRole::Main,
+        Role::Complementary => AkRole::Complementary,
+        Role::Splitter => AkRole::Splitter,
         // Role is non-exhaustive: text, and anything newer, is read as text.
         _ => AkRole::Label,
     }
@@ -613,6 +678,21 @@ fn map_node(
             if let Some(total) = total {
                 out.set_max_numeric_value(total as f64);
             }
+        }
+    }
+    if let Some(range) = node.value_range {
+        // A splitter between columns (MUI-070 LR-30): its region's width
+        // in logical pixels, which AT-SPI gives through its Value
+        // interface.
+        out.set_orientation(Orientation::Vertical);
+        out.set_numeric_value(f64::from(range.value));
+        out.set_min_numeric_value(f64::from(range.min));
+        out.set_max_numeric_value(f64::from(range.max));
+        out.set_numeric_value_step(f64::from(range.step));
+        if node.actions.adjust {
+            out.add_action(Action::SetValue);
+            out.add_action(Action::Increment);
+            out.add_action(Action::Decrement);
         }
     }
     if node.actions.focus {
