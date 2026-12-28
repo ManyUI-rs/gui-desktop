@@ -434,7 +434,7 @@ fn missing_glyphs_are_the_hosts_choice_from_the_start_and_on_request() {
 }
 
 /// `count` rows of a table of `total`, from `offset`, in revision
-/// `revision`, with the host's focused row, if any.
+/// `revision`, with the host's focused row, if any, then a choice.
 fn files(count: u64, offset: u64, total: u64, revision: u64, focused: Option<&str>) -> Document {
     let rows = (offset..offset + count)
         .map(|n| TableRow {
@@ -445,14 +445,21 @@ fn files(count: u64, offset: u64, total: u64, revision: u64, focused: Option<&st
     Document::new(
         "files".into(),
         "Files".into(),
-        group(vec![Widget::Table {
-            id: "t".into(),
-            columns: vec![column("Name"), column("Size")],
-            sort: None,
-            rows,
-            window: Some(Window { offset, total }),
-            focused: focused.map(Into::into),
-        }]),
+        group(vec![
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![column("Name"), column("Size")],
+                sort: None,
+                rows,
+                window: Some(Window { offset, total }),
+                focused: focused.map(Into::into),
+            },
+            Widget::Choice(Choice {
+                id: "done".into(),
+                label: "Done".into(),
+                enabled: true,
+            }),
+        ]),
     )
     .unwrap()
     .with_revision(revision)
@@ -508,6 +515,58 @@ fn a_need_answered_selects_the_row_it_asked_for_after_the_frame() {
     frame(&mut surface, &mut target);
     assert_eq!(surface.focused_item(), Some(("t", "r1999")));
     assert_eq!(surface.release_held(), Input::Ignored);
+}
+
+/// MUI-026, MUI-027: the person leaves the table before the answer to
+/// their `need` is presented and comes back. While the focus is away,
+/// nothing is given and the gate stays open; back in the table, on the
+/// row reached, the host gets that row's select once, late but needed:
+/// without it, it would still believe the focus on the first row. Enter
+/// then activates that row.
+#[test]
+fn a_need_answered_while_away_selects_the_row_on_coming_back() {
+    let (mut surface, mut target) = shown(files(256, 0, 2000, 1, None));
+    assert!(matches!(
+        action(&surface.key(key(Key::End))),
+        Some(ItemAction::Need { .. })
+    ));
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    // Away before the answer is presented.
+    assert_eq!(surface.key(key(Key::NextZone)), Input::Redraw);
+    assert_eq!(surface.focused_item(), None);
+    surface.show(files(256, 1744, 2000, 2, None)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    assert!(surface.can_act());
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    assert!(surface.can_act());
+    // Back, on the row reached: the key itself selects nothing, the frame
+    // showing the row gives its select.
+    assert_eq!(surface.key(key(Key::PreviousZone)), Input::Redraw);
+    assert_eq!(surface.focused_item(), Some(("t", "r1999")));
+    frame(&mut surface, &mut target);
+    let Input::Intent(intent) = surface.release_held() else {
+        panic!("no select of the row reached");
+    };
+    assert_eq!(intent.action, ItemAction::Select("r1999".into()));
+    assert_eq!((intent.widget.as_str(), intent.revision), ("t", Some(2)));
+    assert!(surface
+        .document()
+        .unwrap()
+        .check_item_intent(&intent)
+        .is_ok());
+    // Once.
+    assert_eq!(surface.release_held(), Input::Ignored);
+    // One more frame: nothing more, and Enter acts on that row.
+    frame(&mut surface, &mut target);
+    assert!(surface.can_act());
+    assert_eq!(surface.release_held(), Input::Ignored);
+    assert_eq!(
+        action(&surface.key(key(Key::Activate))),
+        Some(&ItemAction::Activate("r1999".into()))
+    );
 }
 
 #[derive(Clone, Default)]
