@@ -352,6 +352,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tables and tiles are drawn instead of refused, and each frame comes with
   its accessibility tree.
 
+### Security
+
+- `zbus` 5.19.1 in `Cargo.lock` (was 5.19.0), through `accesskit_unix`
+  and `atspi`, for RUSTSEC-2026-0724: a D-Bus message with an unknown
+  header field could stop the AT-SPI connection reading. The lock alone
+  changes. `deny.toml` no longer ignores RUSTSEC-2026-0370, -0371 and
+  -0372, which `cargo deny check` no longer meets. zbus 6 waits for
+  releases of `accesskit_unix` (0.24.2 needs `zbus` ^5.19) and `atspi`
+  (0.30 needs ^5.5).
+
 ### Added
 
 - The screen's language and direction for assistive technology

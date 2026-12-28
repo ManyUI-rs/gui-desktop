@@ -6,13 +6,6 @@
 
 [advisories]
 yanked = "deny"
-# Unmaintained, no vulnerability: the D-Bus value crates of zbus 5, which
-# accesskit_unix speaks AT-SPI with (stage 5); revisit with the next zbus.
-ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant, through zbus (AccessKit AT-SPI)" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names, through zbus (AccessKit AT-SPI)" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through zbus (AccessKit AT-SPI)" },
-]
 
 [licenses]
 allow = [
