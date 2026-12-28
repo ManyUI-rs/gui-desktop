@@ -14,7 +14,8 @@
 use std::process::ExitCode;
 
 use manyui_desktop::manyui_core::{
-    Choice, Document, DocumentError, InstrumentKind, Labels, Range, RangeRole, TraitValue, Widget,
+    Choice, Document, DocumentError, IconLabels, InstrumentKind, Labels, Range, RangeRole,
+    TraitValue, Widget,
 };
 use manyui_desktop::{run, AccessLabels, Application, Control, Input, Surface, WindowOptions};
 
@@ -55,6 +56,28 @@ const FRENCH: Labels<'static> = Labels {
     menu_closed: "Menu fermé : l’écran a changé",
     regions: "Régions",
     status: "État",
+    icons: IconLabels {
+        folder: "dossier",
+        file: "fichier",
+        text: "texte",
+        document: "document",
+        image: "image",
+        audio: "audio",
+        video: "vidéo",
+        archive: "archive",
+        code: "code",
+        executable: "exécutable",
+        link: "lien",
+        home: "dossier personnel",
+        desktop: "bureau",
+        downloads: "téléchargements",
+        computer: "ordinateur",
+        drive: "disque",
+        removable: "disque amovible",
+        network: "réseau",
+        trash: "corbeille",
+        unknown: "inconnu",
+    },
 };
 
 /// The screen's language.

@@ -171,6 +171,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manyui-raster` pinned at `main` `9541878`, and `manyui-core` and
+  `manyui-gate` (and raster's `manyui-cli`) at `manyui-rs` `main`
+  `e1687ec`, the revision raster uses (one `manyui-core` per build;
+  `Cargo.lock` changes only in the pinned revisions): row icons, grid
+  presentations and the `Center`, `Number` and `Decimal(mark)` column
+  alignments in the core (MUI-071 step 2), and the text console
+  following a revision's choices and entries (MUI-027). Raster draws a
+  `Center` column centred and `Number` and `Decimal` as `End`; icons and
+  grid presentations are not drawn yet, such a document drawing as a
+  table without markers (GV-40). Nothing drawn here changes otherwise.
+  Assistive technology hears no column alignment, as before: raster's
+  access nodes do not carry it, and AccessKit's `TextAlign` reaches
+  AT-SPI only as a text run's attribute. The instruments example's
+  French labels gain `icons`, raster's words. Breaking, from the core:
+  `Align` is `non_exhaustive`, `Labels` needs `icons`, `CollectionLayout`
+  needs `direction` and `icons`, and `DocumentError`, `CollectionProblem`
+  and `OnScreenError` gain variants.
 - `manyui-raster` pinned at `cb31f34` (branch `layout-regions`): layout
   regions arranged side by side and one at a time, splitters and
   `SplitIntent`, F6, landmarks (MUI-070 step 4). `manyui-core` and
