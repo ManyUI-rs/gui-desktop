@@ -9,7 +9,9 @@
 //! platform changes (design `desktop-backend.md`).
 //!
 //! The crate also builds for macOS and Windows (MUI-060), which are not
-//! qualified: no test has run on either yet (PF-03). There, Primary is
+//! qualified (PF-03): the tests have run once on a Mac, all passing but
+//! the licence check, which needs `cargo-deny`; none has run on Windows;
+//! the manual window checks have not been done. There, Primary is
 //! Cmd on macOS ([`Platform`]), Option types text, and there is no pen
 //! input (PF-10).
 //!

@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - macOS and Windows builds (MUI-060), not qualified: the crate builds
   for them with the same `winit`, `softbuffer` and AccessKit crates
-  (PF-01), checked from Linux with `cargo check` and `cargo clippy`
-  only; no test has run on either yet, and the README says so (PF-03),
-  with the command that opens an example on a Mac. Pen input stays
+  (PF-01), checked from Linux with `cargo check` and `cargo clippy`.
+  The tests have run once on a Mac, all passing but the licence check,
+  which needs `cargo-deny`; none has run on Windows; the manual window
+  checks have not been done. Both stay not qualified, and the README
+  says so (PF-03), with the command that opens an example on a Mac. Pen input stays
   Linux's only (PF-10): the Wayland glue (`pen::wayland`, its reader
   thread) and its crates (`wayland-client`, `wayland-backend`,
   `wayland-protocols`, `rustix`, `raw-window-handle`) are built for

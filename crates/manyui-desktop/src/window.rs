@@ -8,8 +8,8 @@
 //! macOS and Windows, which are built but not qualified yet (MUI-060
 //! PF-03). It presents the canvas with `softbuffer`, copying only the
 //! damage ([`softbuffer::Buffer::present_with_damage`]) where the platform
-//! keeps buffers (Wayland, X11); on macOS every buffer is new, so every
-//! present copies the whole canvas. The compositor draws the
+//! keeps buffers (Wayland, X11, Windows); on macOS every buffer is new,
+//! so every present copies the whole canvas. The compositor draws the
 //! mouse cursor: the renderer's own sprite is never used. No desktop
 //! setting is read: the application supplies the theme.
 //!
