@@ -17,7 +17,11 @@
 //! ([`Clipboard::text`]) and pastes it as one insert (MUI-048 §4); it is
 //! read on that key only, and only for a text entry, whose value is
 //! public: never for a masked field, which takes no key (MUI-047), nor a
-//! private view, which a window never shows.
+//! private view, which a window never shows. In a focused text area
+//! (MUI-059), it is pasted as the inserts of `manyui_raster::paste_keys`,
+//! and Control+C (Cmd+C) copies the area's whole value, its line breaks
+//! included (LF, CR LF on Windows), which [`Clipboard::set_text`] is then
+//! given.
 
 pub use manyui_core::is_public_text;
 
@@ -28,7 +32,7 @@ pub struct ClipboardFailed;
 /// Where copied text goes: the system clipboard, or memory in tests.
 pub trait Clipboard {
     /// Replace the clipboard's contents with `text`, already checked
-    /// public.
+    /// public: one line, or a text area's lines (MUI-059).
     ///
     /// # Errors
     ///

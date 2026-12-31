@@ -28,9 +28,10 @@
 //! dead keys and compose already committed), and AppKit on macOS, Option
 //! included (MUI-060 PF-06), and an input method's
 //! committed text from `Ime::Commit`. An input method is allowed only
-//! while an entry has the focus (`Window::set_ime_allowed`), its purpose
-//! normal (an entry is never a secret), and its candidates are put by the
-//! entry's box (`Window::set_ime_cursor_area`). A key and a commit are
+//! while an entry or a text area has the focus (`Window::set_ime_allowed`),
+//! its purpose normal (an entry is never a secret), and its candidates are
+//! put by the entry's box, or by a text area's caret (MUI-059 TA-53), as
+//! the frame on screen drew them (`Window::set_ime_cursor_area`). A key and a commit are
 //! never both given for one key press: `winit`'s X11 backend gives an
 //! XIM's text either as a key event or, while it composes, as a commit,
 //! and on Wayland a key the input method passes on is a key event only.
@@ -406,10 +407,11 @@ impl<A: Application> Handler<A> {
         }
     }
 
-    /// Allow an input method only while a text entry has the focus
-    /// (MUI-048 §5): it never takes the keys of a list or a shortcut, nor
-    /// a key typed while a masked field is on screen (MUI-047). Its
-    /// candidates go by the entry's box, as the frame on screen drew it.
+    /// Allow an input method only while a text entry or area has the focus
+    /// (MUI-048 §5, MUI-059 TA-53): it never takes the keys of a list or a
+    /// shortcut, nor a key typed while a masked field is on screen
+    /// (MUI-047). Its candidates go by the entry's box, or the area's
+    /// caret, as the frame on screen drew them.
     fn sync_ime(&mut self) {
         let Some(shown) = &self.window else {
             return;
@@ -563,7 +565,11 @@ impl<A: Application> Handler<A> {
     /// technology, through the same gate as keys and clicks.
     fn access(&mut self, event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
         match event.window_event {
-            accesskit_winit::WindowEvent::InitialTreeRequested => self.publish(),
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                // The whole tree, text areas' unchanged runs included.
+                self.bridge.forget_sent();
+                self.publish();
+            }
             accesskit_winit::WindowEvent::ActionRequested(request) => {
                 let input = match self.bridge.request(&request) {
                     Some((key, action)) => {
@@ -574,7 +580,7 @@ impl<A: Application> Handler<A> {
                 };
                 self.input(event_loop, input);
             }
-            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => self.bridge.forget_sent(),
         }
     }
 

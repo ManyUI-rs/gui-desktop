@@ -86,6 +86,24 @@ pub(crate) fn run(value: &str, direction: Direction, bounds: Option<Rect>) -> No
     run
 }
 
+/// The logical lines of a text area's `value` (MUI-059), each with the
+/// caret at its start, in scalar values, and its text, LF included: one
+/// text run each. A value that is empty or ends with LF has a last line
+/// that is empty, where the caret can be.
+pub(crate) fn lines(value: &str) -> Vec<(u32, &str)> {
+    let mut lines = Vec::new();
+    let mut start = 0u32;
+    for line in value.split_inclusive('\n') {
+        lines.push((start, line));
+        let count = u32::try_from(line.chars().count()).unwrap_or(u32::MAX);
+        start = start.saturating_add(count);
+    }
+    if value.is_empty() || value.ends_with('\n') {
+        lines.push((start, ""));
+    }
+    lines
+}
+
 /// The caret, `caret` scalar values into `value`, as a collapsed selection
 /// in the entry's text run `run`.
 pub(crate) fn caret(run: NodeId, value: &str, caret: u32) -> TextSelection {
@@ -174,6 +192,15 @@ mod tests {
         );
         assert_eq!(character_index(&text, 201), lengths.len());
         assert_eq!(character_index(&text, 0), 0);
+    }
+
+    #[test]
+    fn a_text_area_has_one_run_per_logical_line() {
+        assert_eq!(lines(""), vec![(0, "")]);
+        assert_eq!(lines("ab"), vec![(0, "ab")]);
+        assert_eq!(lines("ab\ncd"), vec![(0, "ab\n"), (3, "cd")]);
+        assert_eq!(lines("é\n"), vec![(0, "é\n"), (2, "")]);
+        assert_eq!(lines("\n\n"), vec![(0, "\n"), (1, "\n"), (2, "")]);
     }
 
     #[test]

@@ -9,6 +9,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Text areas (MUI-059 stage 1, part 2b), on `manyui-raster`'s drawing,
+  height, scrolling and keys (part 2a). **Pins:** `manyui-raster` at
+  `6281452` (branch `text-area-stage1`, in review) and `manyui-core` and
+  `manyui-gate` at `manyui-rs` main `03069fe`, which merges part 1; the
+  lock holds one `manyui-core` and one `manyui-raster`. The pins move to
+  the merged mains once the raster's branch is merged. Every key below
+  is tested on a PC and on a Mac where the platform changes it.
+  - **Keys.** While a text area has the focus (`Surface::focused_entry`
+    names it, `Surface::focused_area` is true), typed text and an input
+    method's commit insert, and Enter, Shift+Enter included, inserts LF
+    (TA-22); Backspace, Delete, Left and Right edit as in an entry; Up,
+    Down, Page Up, Page Down, Home and End (the visual row's ends) go to
+    the renderer, which sends `Caret(To(n))` computed from the frame on
+    screen (TA-21); Primary+Home and Primary+End (new `Key::PrimaryHome`,
+    `Key::PrimaryEnd`) send the relative `Home` and `End`, and do the same
+    in a text entry. Tab and Shift+Tab leave the area. Ctrl+Enter, and
+    Cmd+Enter on macOS, is the new `Key::PrimaryEnter`, never
+    `Key::Activate`: it never inserts a line break. Shift with an arrow,
+    Page Up, Page Down, Home or End is the new `Key::ShiftCaret`, which
+    the surface reads as the key alone everywhere but in a text area,
+    where it gives nothing, as Primary+A, Primary+X, Primary+Z and
+    Primary+Y do, with or without Shift (TA-60).
+  - **Primary+Enter (TA-23, TA-23a).** In a text area, on a screen marked
+    `with_ok()` holding no `SecretEntry` (MK-06), the screen's OK; in a
+    text entry there, Enter. Nothing elsewhere, never the application's
+    key, never on auto-repeat or while an input method composes. In a text
+    entry it is the renderer's Enter, with all its guards. In a text area
+    the renderer at `6281452` turns Enter into a line break and has no key
+    for OK, so the surface gives what OK gives from the frame on screen:
+    nothing before a frame is presented or after a key moved the focus;
+    held while edits are in flight and given by `Surface::release_held`
+    once they are answered, dropped by any other key; `Input::Confirm`
+    without choices; with choices, the list's cursor when it is an
+    enabled option that answers OK (the first choice, or one the frame
+    marks as OK's answer) and was seen, a cursor not seen or not drawn
+    whole in view being shown first (KG-08a, KG-08d). Tests check that it
+    gives what Enter in a text entry gives on the same screen. Not covered
+    there: with no cursor, or a cursor on a later choice drawn as a button,
+    it gives nothing, where Enter in a text entry would first put the
+    cursor on the first choice; a raster key for Primary+Enter would close
+    this. `ShortcutKey::Enter` (MK-07c) is not part of this.
+  - **Clipboard (TA-30, TA-31).** Primary+V pastes the clipboard's plain
+    text through `manyui_raster::paste_keys` (TA-11, TA-13): CR LF, CR,
+    NEL, U+2028 and U+2029 become LF, each TAB one space, other controls
+    are removed, and a paste longer than `MAX_AREA_INSERT_BYTES` is cut at
+    grapheme clusters into several inserts: the first is given at once,
+    each other by `Surface::release_held` after a presented frame, while
+    that area of that screen keeps the focus; a key typed meanwhile drops
+    the rest. A paste into a text entry is unchanged: one insert, refused
+    whole when too long, never cut. Primary+C copies the whole value of
+    the frame on screen as plain text (no selection in stage 1), LF line
+    breaks, CR LF on Windows; nothing for an empty value or one holding
+    another control or a bidirectional formatting character; in a text
+    area Ctrl+C is never Interrupt, even on a PC, and Ctrl+Q stays
+    Interrupt. Primary+X gives nothing.
+  - **Input methods (TA-53).** Allowed while a text area has the focus,
+    as for an entry, its purpose normal; only committed text is an
+    insert, and keys during composition, Enter and Primary+Enter
+    included, are dropped. `Surface::focused_entry_rect` gives the
+    caret's place on its row in the frame on screen for a text area,
+    found on the frame's pointer targets (the renderer publishes no caret
+    rectangle), else the area's box. The composition is still not drawn
+    in the window.
+  - **AccessKit.** The raster's `Role::MultilineTextInput` is AccessKit's
+    `MultilineTextInput`, named by the label, with the value, editable
+    (`SetTextSelection`, `ReplaceSelectedText`) or read-only, `invalid`
+    and the error in its description, and one text run per logical line,
+    each but the last ending with its LF, the caret a collapsed text
+    selection in its line's run; a collapsed `SetTextSelection` in any run
+    sets the caret. A run unchanged since the last update is left out of
+    the next one (`AccessBridge::forget_sent` gives every node again; the
+    window calls it when assistive technology asks for the first tree or
+    stops reading). Missing for screen readers: runs per visual row (a
+    line is a logical line), each character's place and width and the
+    word starts, which the raster does not publish, so each run's bounds
+    are the area's box; marks (stage 2).
+  - Example `reply`: a short reply in a text area on a screen marked OK,
+    sent with Control+Enter; its test types, breaks a line, pastes, copies
+    and sends headless.
+  - Tests (`surface/area_tests.rs`, `keys.rs`): typing and Enter insert
+    LF; Up and Home computed from the frame; Ctrl+Enter gives nothing on a
+    screen not marked OK; Primary+Enter gives OK on a screen marked OK,
+    nothing without the mark or with a masked field, as Enter in an entry
+    with choices and a cursor out of view, waits for edits in flight;
+    Primary+Enter in a text entry; Tab leaves; a paste normalised; a long
+    paste in full in an area and refused unchanged in an entry; a copy of
+    the value; the deferred keys; an input method's commit; the caret's
+    place; the AccessKit node, its runs, its caret, an incremental update
+    read by AccessKit's consumer, and a caret set in a run.
+
 - macOS and Windows builds (MUI-060), not qualified: the crate builds
   for them with the same `winit`, `softbuffer` and AccessKit crates
   (PF-01), checked from Linux with `cargo check` and `cargo clippy`.

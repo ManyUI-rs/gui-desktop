@@ -54,6 +54,19 @@
 //! (`Widget::SecretEntry`, MUI-047) takes no key: nothing typed is ever
 //! drawn, spoken or given for it.
 //!
+//! # Text areas (MUI-059 stage 1)
+//!
+//! A `Widget::TextArea` is a text entry of several lines, drawn by
+//! `manyui-raster` and edited the same way, through [`Input::Entry`]:
+//! [`Surface::focused_entry`] names it and [`Surface::focused_area`] says
+//! it is an area. Enter inserts a line break, Tab and Shift+Tab leave it,
+//! and Up, Down, Page Up, Page Down, Home and End move the caret by the
+//! rows of the frame on screen, as `Caret(To(n))` bound to its revision.
+//! Primary+V pastes the clipboard's plain text as one or more inserts,
+//! Primary+C copies the whole value, and Primary+Enter is the screen's
+//! OK on a screen marked `with_ok()` (TA-23), and nothing elsewhere.
+//! Selections, undo and marks come in stage 2: their keys give nothing.
+//!
 //! # Show, then act (KG-01, KG-08a..d)
 //!
 //! A new screen opens at the top, whatever has the focus, and starts on
@@ -222,7 +235,7 @@ mod window;
 pub use access::{AccessAction, AccessBridge, AccessLabels, Commands, Instruments, Locale};
 pub use clipboard::{Clipboard, CopyError, UnsupportedText};
 pub use keys::{
-    decode, decode_command, decode_text, CommandKey, Key, KeyEvent, KeyFilter, Platform,
+    decode, decode_command, decode_text, CaretKey, CommandKey, Key, KeyEvent, KeyFilter, Platform,
 };
 pub use pen::{PenEvent, PenPosition};
 pub use surface::{

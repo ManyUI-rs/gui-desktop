@@ -29,6 +29,17 @@
 //! both through the gate as keys are. `SetValue` is refused: the host owns
 //! the value.
 //!
+//! A text area (MUI-059 stage 1) is an editable `MultilineTextInput` alike,
+//! with one text run per logical line, each but the last ending with its
+//! LF, and the caret as a collapsed text selection in the run of its line.
+//! A run whose text, direction, language and bounds are those given last
+//! is left out of the next update, which AccessKit keeps as it was: an
+//! edit sends the lines it changed, not the whole value again. Not given
+//! yet: one run per visual row, and each character's place and width and
+//! the word starts, which `manyui-raster` does not publish; a screen
+//! reader's line is then a logical line, and each run's bounds are the
+//! area's box.
+//!
 //! Instruments (MUI-056) are mapped with what the document drawn says of
 //! them ([`Instruments`]): see [`instrument`].
 //!
@@ -204,10 +215,14 @@ pub struct AccessBridge {
     keys: HashMap<NodeId, String>,
     /// The text runs of the last tree given: no action is taken on them.
     runs: HashSet<NodeId>,
-    /// Each enabled text entry of the last tree given: its text run and
-    /// its value (public, MUI-048), to read a caret set by assistive
-    /// technology.
-    entries: HashMap<NodeId, (NodeId, String)>,
+    /// Each enabled text entry or text area of the last tree given: its
+    /// text runs, each with the caret at its start, in scalar values, and
+    /// its text (public, MUI-048, MUI-059), to read a caret set by
+    /// assistive technology.
+    entries: HashMap<NodeId, Vec<(NodeId, u32, String)>>,
+    /// The text runs of text areas given in the last updates, as given:
+    /// one the same is left out of the next update (MUI-059).
+    sent: HashMap<NodeId, SentRun>,
     /// The rows and tiles of the last tree given that have a menu
     /// (MUI-068 MK-23): only they take `ShowContextMenu`.
     menus: HashSet<NodeId>,
@@ -229,10 +244,18 @@ impl AccessBridge {
             keys: HashMap::new(),
             runs: HashSet::new(),
             entries: HashMap::new(),
+            sent: HashMap::new(),
             menus: HashSet::new(),
             adjustable: HashSet::new(),
             next: 0,
         }
+    }
+
+    /// Give every node in the next update, the text areas' runs included,
+    /// even those unchanged: when assistive technology asks for the first
+    /// tree, or no longer reads the updates (the window does).
+    pub fn forget_sent(&mut self) {
+        self.sent.clear();
     }
 
     /// Say tree rows' state and level with `labels` from the next update.
@@ -242,7 +265,8 @@ impl AccessBridge {
 
     /// The whole tree of the frame presented, or the window alone when
     /// none is (`None`, or a tree without nodes: the background is shown).
-    /// Every update is whole: the tree and its focus. Instruments are
+    /// Every update is whole, the tree and its focus, but for the runs of
+    /// text areas left as they were given last ([`Self::forget_sent`]). Instruments are
     /// groups saying their value text: [`Self::update_with`] says more.
     pub fn update(&mut self, tree: Option<&AccessTree>) -> TreeUpdate {
         self.update_with(tree, None)
@@ -292,6 +316,7 @@ impl AccessBridge {
         if nodes.is_empty() {
             self.runs.clear();
             self.entries.clear();
+            self.sent.clear();
             self.menus.clear();
             self.adjustable.clear();
             self.keep(&[WINDOW]);
@@ -320,7 +345,9 @@ impl AccessBridge {
         let mut update = Vec::with_capacity(nodes.len());
         let mut keys: Vec<String> = nodes.iter().map(|node| node.key.clone()).collect();
         let mut runs = Vec::new();
+        let mut run_ids = Vec::new();
         let mut entries = HashMap::new();
+        let mut sent = HashMap::new();
         let mut menus = HashSet::new();
         let mut adjustable = HashSet::new();
         for (index, node) in nodes.iter().enumerate() {
@@ -361,11 +388,54 @@ impl AccessBridge {
                     out.set_text_selection(text::caret(run, value, caret));
                 }
                 if editable(node) {
-                    entries.insert(ids[index], (run, value.to_owned()));
+                    entries.insert(ids[index], vec![(run, 0, value.to_owned())]);
                 }
                 children.push(run);
                 runs.push((run, run_node));
+                run_ids.push(run);
                 keys.push(key);
+            }
+            if node.role == Role::MultilineTextInput {
+                // One run per logical line, after its children (MUI-059).
+                let value = node.value.as_deref().unwrap_or_default();
+                let lines = text::lines(value);
+                let caret = node.caret.map(|caret| {
+                    let line = lines.iter().rposition(|(start, _)| *start <= caret);
+                    (line.unwrap_or(0), caret)
+                });
+                let language = locale.and_then(Locale::language);
+                let bounds = out.bounds();
+                let mut texts = Vec::with_capacity(lines.len());
+                for (line, (start, line_text)) in lines.iter().enumerate() {
+                    let key = format!("text-run:{}:{line}", node.key);
+                    let run = self.id(&key);
+                    let direction = text.text_direction(line_text);
+                    let given = SentRun {
+                        text: (*line_text).to_owned(),
+                        direction,
+                        language: language.map(str::to_owned),
+                        bounds,
+                    };
+                    if self.sent.get(&run) != Some(&given) {
+                        let mut run_node = text::run(line_text, direction, bounds);
+                        if let Some(language) = language {
+                            run_node.set_language(language);
+                        }
+                        runs.push((run, run_node));
+                    }
+                    sent.insert(run, given);
+                    if let Some((_, caret)) = caret.filter(|(at, _)| *at == line) {
+                        let offset = caret.saturating_sub(*start);
+                        out.set_text_selection(text::caret(run, line_text, offset));
+                    }
+                    texts.push((run, *start, (*line_text).to_owned()));
+                    children.push(run);
+                    run_ids.push(run);
+                    keys.push(key);
+                }
+                if editable(node) {
+                    entries.insert(ids[index], texts);
+                }
             }
             out.set_children(children);
             if index == 0 && out.label().is_none_or(str::is_empty) {
@@ -381,8 +451,9 @@ impl AccessBridge {
             }
             update.push((ids[index], out));
         }
-        self.runs = runs.iter().map(|(id, _)| *id).collect();
+        self.runs = run_ids.into_iter().collect();
         self.entries = entries;
+        self.sent = sent;
         self.menus = menus;
         self.adjustable = adjustable;
         update.extend(runs);
@@ -445,18 +516,21 @@ impl AccessBridge {
         Some((key.as_str(), action))
     }
 
-    /// A collapsed text selection in the text run of the entry `request`
-    /// targets, as the caret it puts there.
+    /// A collapsed text selection in a text run of the entry or area
+    /// `request` targets, as the caret it puts there.
     fn caret_request(&self, request: &ActionRequest) -> Option<AccessAction> {
-        let (run, value) = self.entries.get(&request.target_node)?;
+        let runs = self.entries.get(&request.target_node)?;
         let Some(ActionData::SetTextSelection(selection)) = &request.data else {
             return None;
         };
-        if selection.anchor != selection.focus || selection.focus.node != *run {
+        if selection.anchor != selection.focus {
             return None;
         }
-        let caret = text::caret_at(value, selection.focus.character_index);
-        Some(AccessAction::SetCaret(caret))
+        let (_, start, text) = runs
+            .iter()
+            .find(|(run, _, _)| *run == selection.focus.node)?;
+        let caret = text::caret_at(text, selection.focus.character_index);
+        Some(AccessAction::SetCaret(start.saturating_add(caret)))
     }
 
     /// The text that `request` puts in place of the entry's empty
@@ -540,6 +614,8 @@ pub fn role(role: Role) -> AkRole {
         Role::Instrument => AkRole::Group,
         // A text entry (MUI-048), with its text run (MUI-057).
         Role::TextInput => AkRole::TextInput,
+        // A text area (MUI-059), with a text run per logical line.
+        Role::MultilineTextInput => AkRole::MultilineTextInput,
         // The row menu and its items (MUI-068 CM-18).
         Role::Menu => AkRole::Menu,
         Role::MenuItem => AkRole::MenuItem,
@@ -634,7 +710,7 @@ fn map_node(
     if node.disabled {
         out.set_disabled();
     }
-    if node.role == Role::TextInput {
+    if matches!(node.role, Role::TextInput | Role::MultilineTextInput) {
         if editable(node) {
             // MUI-048 §5: the caret and inserts; never SetValue, the host
             // owns the value.
@@ -755,10 +831,22 @@ fn map_instrument(
     out
 }
 
-/// Whether `node` is a text entry the person can edit: enabled, and a
-/// target of the frame drawn. A masked field never is (MUI-047).
+/// Whether `node` is a text entry or area the person can edit: enabled,
+/// and a target of the frame drawn. A masked field never is (MUI-047).
 fn editable(node: &AccessNode) -> bool {
-    node.role == Role::TextInput && !node.disabled && node.actions.focus
+    matches!(node.role, Role::TextInput | Role::MultilineTextInput)
+        && !node.disabled
+        && node.actions.focus
+}
+
+/// A text area's run as last given (MUI-059): given again only when one
+/// of these changed.
+#[derive(Clone, Debug, PartialEq)]
+struct SentRun {
+    text: String,
+    direction: manyui_core::Direction,
+    language: Option<String>,
+    bounds: Option<Rect>,
 }
 
 fn set_bounds(out: &mut Node, node: &AccessNode) {

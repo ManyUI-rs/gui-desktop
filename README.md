@@ -211,6 +211,25 @@ and not an action, or a choice the person put the cursor on; elsewhere it
 selects nothing (MUI-052). The input method is allowed
 only while a text entry is focused, and a masked field takes no key, no
 paste and no input method. The composition is not drawn yet.
+Control+Enter (Cmd+Enter on macOS) does what Enter does there on a screen
+marked `with_ok()` without a masked field, and nothing elsewhere;
+Control+Home and Control+End (Cmd) go to the start and end.
+
+In a focused text area (MUI-059 stage 1), typed text and an input
+method's commit insert, and Enter inserts a line break; Backspace,
+Delete, Left and Right edit; Up, Down, Page Up, Page Down, Home and End
+move the caret by the rows of the frame on screen; Control+Home and
+Control+End (Cmd on macOS) go to the start and end of the value.
+Control+V (Cmd+V) pastes the clipboard's plain text, line breaks made LF
+and each TAB one space, a long paste cut into several edits; Control+C
+(Cmd+C) copies the whole value, and never interrupts there; Control+Q
+does. Control+Enter (Cmd+Enter) never inserts a line break: on a screen
+marked `with_ok()` without a masked field it is OK, and elsewhere
+nothing. Tab and Shift+Tab leave the area, Escape is Back. Shift with a
+caret key, Control+A, X, Z and Y (Cmd) do nothing until selections and
+undo come. The input method's candidates go by the caret. Assistive
+technology reads a multiline text input, one text run per line, with
+its caret.
 
 ## Theme and scale
 

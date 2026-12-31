@@ -27,6 +27,18 @@
 //! entry nothing changes: the
 //! text a key types is not used, and its letters stay [`Key::Letter`].
 //!
+//! While a text area has the focus (MUI-059 stage 1), the text a key
+//! types and Enter insert, Backspace, Delete, Left and Right edit, Up,
+//! Down, Page Up, Page Down, Home and End (the visual row's ends) go to the
+//! renderer, which computes the caret's new place from the frame on
+//! screen, Primary+Home and Primary+End go to the start and end of the
+//! value, Primary+V pastes and Primary+C copies the whole value (see
+//! [`crate::Surface::key`]). Primary+Enter ([`Key::PrimaryEnter`]) never
+//! inserts a line break: it is the screen's OK on a screen marked
+//! `with_ok()` (TA-23), as Enter is in a text entry. The keys of the
+//! selection and the history give nothing yet (TA-60): Shift with a caret
+//! key ([`Key::ShiftCaret`]), Primary+A, Primary+X, Primary+Z, Primary+Y.
+//!
 //! A key the person did not mean for the screen shown never acts: key
 //! releases, keys sent while an input method composes, keys the platform
 //! synthesises on focus, and auto-repeats of any key that is not a
@@ -46,7 +58,7 @@ mod command;
 
 pub use command::{decode_command, CommandKey, Platform};
 
-use manyui_core::{CaretMove, TextEdit};
+use manyui_core::{CaretMove, ShortcutKey, TextEdit};
 use manyui_raster::RasterKey;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
@@ -98,14 +110,73 @@ pub enum Key {
     /// typed (`s` and `S` differ, as for sorting a table). The
     /// application's: it never activates, cancels or moves focus.
     Letter(char),
+    /// Primary+Enter: Control+Enter, Cmd+Enter on macOS, without Shift or
+    /// Alt (MUI-059 TA-23, TA-23a). In a text area or a text entry, the
+    /// screen's OK on a screen marked `with_ok()` that holds no masked
+    /// field; nothing elsewhere. Never a line break, and never
+    /// [`Key::Activate`].
+    PrimaryEnter,
+    /// Primary+Home: in a text area or a text entry, the caret to the
+    /// start of the value (TA-21); nothing elsewhere.
+    PrimaryHome,
+    /// Primary+End: in a text area or a text entry, the caret to the end
+    /// of the value (TA-21); nothing elsewhere.
+    PrimaryEnd,
+    /// Shift with an arrow, Page Up, Page Down, Home or End: the key
+    /// without Shift everywhere (the surface reads it so), but in a text
+    /// area, where it would extend a selection and gives nothing until
+    /// selections come (MUI-059 TA-60).
+    ShiftCaret(CaretKey),
+}
+
+/// A key that moves a caret or a focus: an arrow, Page Up, Page Down, Home
+/// or End ([`Key::ShiftCaret`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaretKey {
+    /// Up arrow.
+    Up,
+    /// Down arrow.
+    Down,
+    /// Left arrow.
+    Left,
+    /// Right arrow.
+    Right,
+    /// Page Up.
+    PageUp,
+    /// Page Down.
+    PageDown,
+    /// Home.
+    Home,
+    /// End.
+    End,
+}
+
+impl CaretKey {
+    /// The key without Shift.
+    #[must_use]
+    pub fn key(self) -> Key {
+        match self {
+            CaretKey::Up => Key::Up,
+            CaretKey::Down => Key::Down,
+            CaretKey::Left => Key::Left,
+            CaretKey::Right => Key::Right,
+            CaretKey::PageUp => Key::PageUp,
+            CaretKey::PageDown => Key::PageDown,
+            CaretKey::Home => Key::Home,
+            CaretKey::End => Key::End,
+        }
+    }
 }
 
 impl Key {
     /// The graphical controller's key, or `None` for a key left to the
-    /// application (Left, Right, Backspace, Delete, Control+V, letters).
+    /// application (Left, Right, Backspace, Delete, Control+V, letters) or
+    /// to the surface (Primary+Enter, Primary+Home, Primary+End). Shift
+    /// with a caret key is the key without Shift.
     #[must_use]
     pub fn raster(self) -> Option<RasterKey> {
         Some(match self {
+            Key::ShiftCaret(caret) => return caret.key().raster(),
             Key::Up => RasterKey::Previous,
             Key::Down => RasterKey::Next,
             Key::PageUp => RasterKey::PageUp,
@@ -119,19 +190,31 @@ impl Key {
             Key::Interrupt => RasterKey::Interrupt,
             Key::NextRegion => RasterKey::NextRegion,
             Key::PreviousRegion => RasterKey::PreviousRegion,
-            Key::Left | Key::Right | Key::Back | Key::Delete | Key::Paste | Key::Letter(_) => {
+            Key::Left
+            | Key::Right
+            | Key::Back
+            | Key::Delete
+            | Key::Paste
+            | Key::Letter(_)
+            | Key::PrimaryEnter
+            | Key::PrimaryHome
+            | Key::PrimaryEnd => {
                 return None;
             }
         })
     }
 
     /// Whether an auto-repeat of this key may act: navigation keys only,
-    /// and never F6, a move between regions (MUI-070 LR-22).
+    /// and never F6, a move between regions (MUI-070 LR-22), nor
+    /// Primary+Enter.
     #[must_use]
     pub fn repeats(self) -> bool {
         matches!(
             self,
-            Key::Up
+            Key::ShiftCaret(_)
+                | Key::PrimaryHome
+                | Key::PrimaryEnd
+                | Key::Up
                 | Key::Down
                 | Key::Left
                 | Key::Right
@@ -151,7 +234,11 @@ impl Key {
 /// with Control but C and Q, Control+F6 included). Paste is Primary+V
 /// (MUI-060 PF-05): Control+V on a PC, where Super never means anything,
 /// and Cmd+V on macOS, where Control+V and Cmd with any other key mean
-/// nothing. What a key types in a text entry is [`decode_text`]'s.
+/// nothing. Primary+Enter, Primary+Home and Primary+End, without Shift or
+/// Alt, are [`Key::PrimaryEnter`], [`Key::PrimaryHome`] and
+/// [`Key::PrimaryEnd`] (MUI-059 TA-21, TA-23); Shift with an arrow, Page Up,
+/// Page Down, Home or End is [`Key::ShiftCaret`]. What a key types in a
+/// text entry is [`decode_text`]'s.
 #[must_use]
 pub fn decode(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> Option<Key> {
     let (control, command) = (modifiers.control_key(), modifiers.super_key());
@@ -164,6 +251,17 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> 
         return None;
     }
     if control || command {
+        if let WinitKey::Named(named) = key {
+            if !platform.primary(modifiers) || modifiers.shift_key() {
+                return None;
+            }
+            return match named {
+                NamedKey::Enter => Some(Key::PrimaryEnter),
+                NamedKey::Home => Some(Key::PrimaryHome),
+                NamedKey::End => Some(Key::PrimaryEnd),
+                _ => None,
+            };
+        }
         let WinitKey::Character(text) = key else {
             return None;
         };
@@ -173,8 +271,17 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> 
             _ => None,
         };
     }
+    let shift = modifiers.shift_key();
     match key {
         WinitKey::Named(named) => Some(match named {
+            NamedKey::ArrowUp if shift => Key::ShiftCaret(CaretKey::Up),
+            NamedKey::ArrowDown if shift => Key::ShiftCaret(CaretKey::Down),
+            NamedKey::ArrowLeft if shift => Key::ShiftCaret(CaretKey::Left),
+            NamedKey::ArrowRight if shift => Key::ShiftCaret(CaretKey::Right),
+            NamedKey::PageUp if shift => Key::ShiftCaret(CaretKey::PageUp),
+            NamedKey::PageDown if shift => Key::ShiftCaret(CaretKey::PageDown),
+            NamedKey::Home if shift => Key::ShiftCaret(CaretKey::Home),
+            NamedKey::End if shift => Key::ShiftCaret(CaretKey::End),
             NamedKey::ArrowUp => Key::Up,
             NamedKey::ArrowDown => Key::Down,
             NamedKey::ArrowLeft => Key::Left,
@@ -184,12 +291,12 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> 
             NamedKey::Home => Key::Home,
             NamedKey::End => Key::End,
             NamedKey::Enter => Key::Activate,
-            NamedKey::Tab if modifiers.shift_key() => Key::PreviousZone,
+            NamedKey::Tab if shift => Key::PreviousZone,
             NamedKey::Tab => Key::NextZone,
             NamedKey::Backspace => Key::Back,
             NamedKey::Delete => Key::Delete,
             NamedKey::Escape => Key::Cancel,
-            NamedKey::F6 if modifiers.shift_key() => Key::PreviousRegion,
+            NamedKey::F6 if shift => Key::PreviousRegion,
             NamedKey::F6 => Key::NextRegion,
             _ => return None,
         }),
@@ -274,13 +381,29 @@ impl std::fmt::Debug for KeyEvent {
     }
 }
 
-/// What a key does in the focused text entry (MUI-048 §4).
+impl KeyEvent {
+    /// This event with Shift and a caret key read as the caret key alone
+    /// ([`Key::ShiftCaret`]): what it means outside a text area.
+    #[must_use]
+    pub(crate) fn unshifted(mut self) -> Self {
+        if let Some(Key::ShiftCaret(caret)) = self.key {
+            self.key = Some(caret.key());
+        }
+        self
+    }
+}
+
+/// What a key does in the focused text entry (MUI-048 §4) or text area
+/// (MUI-059).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EntryKey {
     /// An edit of the entry.
     Edit(TextEdit),
-    /// Paste the clipboard's text, as one insert.
+    /// Paste the clipboard's text: as one insert into a text entry, as the
+    /// inserts of `paste_keys` into a text area.
     Paste,
+    /// Copy the whole value of the text area as plain text (TA-31).
+    Copy,
     /// Nothing, and never the application's: a letter whose text an input
     /// method takes, or a repeated Control+V.
     Nothing,
@@ -355,12 +478,60 @@ impl KeyFilter {
             Key::Delete => TextEdit::Delete,
             Key::Left => TextEdit::Caret(CaretMove::Left),
             Key::Right => TextEdit::Caret(CaretMove::Right),
-            Key::Home => TextEdit::Caret(CaretMove::Home),
-            Key::End => TextEdit::Caret(CaretMove::End),
+            Key::Home | Key::PrimaryHome => TextEdit::Caret(CaretMove::Home),
+            Key::End | Key::PrimaryEnd => TextEdit::Caret(CaretMove::End),
             Key::Paste if !event.repeat => return Some(EntryKey::Paste),
             // A letter in an entry is text, never a shortcut of the
             // application's, even when an input method takes its text.
             Key::Paste | Key::Letter(_) => return Some(EntryKey::Nothing),
+            _ => return None,
+        };
+        Some(EntryKey::Edit(edit))
+    }
+
+    /// What `event` does while a text area has the focus (MUI-059 stage
+    /// 1), or `None` for a key that keeps its meaning there and goes to the
+    /// renderer ([`Self::accept`]): Enter (a line break), Up, Down, Page Up,
+    /// Page Down, Home and End (computed from the frame on screen), Tab,
+    /// Escape, Primary+Enter and the interrupt keys. The text a key typed
+    /// is one insert; Backspace, Delete, Left and Right edit; Primary+Home
+    /// and Primary+End move the caret to the start and end of the value;
+    /// Primary+V pastes and Primary+C copies, once per press. Shift with a
+    /// caret key, Primary+A, Primary+X, Primary+Z and Primary+Y, with or
+    /// without Shift, give nothing (TA-60). Never a release, a synthetic
+    /// key or a key during composition.
+    pub(crate) fn accept_area_edit(&self, event: &KeyEvent) -> Option<EntryKey> {
+        if !event.pressed || event.synthetic || self.composing {
+            return None;
+        }
+        if let Some(text) = event.text.as_deref().filter(|text| is_typed(text)) {
+            return Some(EntryKey::Edit(TextEdit::Insert(text.to_owned())));
+        }
+        if let Some(CommandKey::Shortcut(shortcut)) = event.command {
+            if shortcut.primary && !shortcut.alt {
+                match shortcut.key {
+                    ShortcutKey::Letter('c') if !shortcut.shift && !event.repeat => {
+                        return Some(EntryKey::Copy);
+                    }
+                    ShortcutKey::Letter('c') if !shortcut.shift => {
+                        return Some(EntryKey::Nothing);
+                    }
+                    ShortcutKey::Letter('a' | 'x' | 'y' | 'z') => {
+                        return Some(EntryKey::Nothing);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let edit = match event.key? {
+            Key::Back => TextEdit::Backspace,
+            Key::Delete => TextEdit::Delete,
+            Key::Left => TextEdit::Caret(CaretMove::Left),
+            Key::Right => TextEdit::Caret(CaretMove::Right),
+            Key::PrimaryHome => TextEdit::Caret(CaretMove::Home),
+            Key::PrimaryEnd => TextEdit::Caret(CaretMove::End),
+            Key::Paste if !event.repeat => return Some(EntryKey::Paste),
+            Key::Paste | Key::Letter(_) | Key::ShiftCaret(_) => return Some(EntryKey::Nothing),
             _ => return None,
         };
         Some(EntryKey::Edit(edit))
@@ -442,9 +613,10 @@ mod tests {
             assert_eq!(paste, Some(Key::Paste));
         }
         assert_eq!(decode(&text("v"), NONE), Some(Key::Letter('v')));
+        // Control+Enter is Primary+Enter, never Enter (MUI-059 TA-23).
         assert_eq!(
             decode(&named(NamedKey::Enter), ModifiersState::CONTROL),
-            None
+            Some(Key::PrimaryEnter)
         );
         assert_eq!(decode(&text("c"), ModifiersState::ALT), None);
         assert_eq!(decode(&named(NamedKey::Enter), ModifiersState::ALT), None);
@@ -640,7 +812,10 @@ mod tests {
         assert_eq!(mac("s", CMD), None);
         assert_eq!(mac("v", CMD | CTRL), None);
         assert_eq!(mac("v", CMD | ModifiersState::ALT), None);
+        // Cmd+Enter is Primary+Enter there; Control+Enter nothing.
         let enter = super::decode(&named(NamedKey::Enter), CMD, Platform::Mac);
+        assert_eq!(enter, Some(Key::PrimaryEnter));
+        let enter = super::decode(&named(NamedKey::Enter), CTRL, Platform::Mac);
         assert_eq!(enter, None);
         // Without a modifier, keys mean what they mean on a PC.
         let none = ModifiersState::empty();
@@ -649,6 +824,105 @@ mod tests {
         assert_eq!(down, Some(Key::Down));
         // On a PC, Cmd is Super, which never means anything.
         assert_eq!(decode(&text("v"), CMD), None);
+    }
+
+    #[test]
+    fn primary_with_enter_home_or_end_and_shift_with_a_caret_key_are_keys_of_their_own() {
+        for platform in [Platform::Pc, Platform::Mac] {
+            let primary = match platform {
+                Platform::Mac => ModifiersState::SUPER,
+                _ => ModifiersState::CONTROL,
+            };
+            let at = |key: NamedKey, modifiers| super::decode(&named(key), modifiers, platform);
+            assert_eq!(at(NamedKey::Enter, primary), Some(Key::PrimaryEnter));
+            assert_eq!(at(NamedKey::Home, primary), Some(Key::PrimaryHome));
+            assert_eq!(at(NamedKey::End, primary), Some(Key::PrimaryEnd));
+            // With Shift or Alt, nothing: no selection yet, no shortcut.
+            for extra in [ModifiersState::SHIFT, ModifiersState::ALT] {
+                assert_eq!(at(NamedKey::Enter, primary | extra), None);
+                assert_eq!(at(NamedKey::Home, primary | extra), None);
+            }
+            assert_eq!(at(NamedKey::ArrowUp, primary), None);
+            let table = [
+                (NamedKey::ArrowUp, CaretKey::Up),
+                (NamedKey::ArrowDown, CaretKey::Down),
+                (NamedKey::ArrowLeft, CaretKey::Left),
+                (NamedKey::ArrowRight, CaretKey::Right),
+                (NamedKey::PageUp, CaretKey::PageUp),
+                (NamedKey::PageDown, CaretKey::PageDown),
+                (NamedKey::Home, CaretKey::Home),
+                (NamedKey::End, CaretKey::End),
+            ];
+            for (winit, caret) in table {
+                let shifted = at(winit, ModifiersState::SHIFT);
+                assert_eq!(shifted, Some(Key::ShiftCaret(caret)), "{winit:?}");
+                // Read as the key alone everywhere but in a text area.
+                let alone = at(winit, ModifiersState::empty());
+                assert_eq!(alone, Some(caret.key()));
+                assert_eq!(Key::ShiftCaret(caret).raster(), caret.key().raster());
+                assert!(Key::ShiftCaret(caret).repeats());
+            }
+        }
+        // A PC's Super, a Mac's Control: nothing.
+        let super_enter = decode(&named(NamedKey::Enter), ModifiersState::SUPER);
+        assert_eq!(super_enter, None);
+        for key in [Key::PrimaryEnter, Key::PrimaryHome, Key::PrimaryEnd] {
+            assert_eq!(key.raster(), None, "{key:?}");
+        }
+        // Primary+Enter held down never acts again.
+        assert!(!Key::PrimaryEnter.repeats());
+        assert!(Key::PrimaryHome.repeats());
+    }
+
+    #[test]
+    fn in_a_text_area_the_vertical_keys_go_to_the_renderer_and_the_deferred_keys_do_nothing() {
+        let filter = KeyFilter::new();
+        for key in [
+            Key::Up,
+            Key::Down,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+            Key::Activate,
+            Key::PrimaryEnter,
+            Key::NextZone,
+            Key::Cancel,
+            Key::Interrupt,
+        ] {
+            assert_eq!(filter.accept_area_edit(&event(key, false)), None, "{key:?}");
+        }
+        let edits = [
+            (Key::Back, TextEdit::Backspace),
+            (Key::Delete, TextEdit::Delete),
+            (Key::Left, TextEdit::Caret(CaretMove::Left)),
+            (Key::Right, TextEdit::Caret(CaretMove::Right)),
+            (Key::PrimaryHome, TextEdit::Caret(CaretMove::Home)),
+            (Key::PrimaryEnd, TextEdit::Caret(CaretMove::End)),
+        ];
+        for (key, edit) in edits {
+            let accepted = filter.accept_area_edit(&event(key, false));
+            assert_eq!(accepted, Some(EntryKey::Edit(edit)), "{key:?}");
+        }
+        let shifted = event(Key::ShiftCaret(CaretKey::Left), false);
+        assert_eq!(filter.accept_area_edit(&shifted), Some(EntryKey::Nothing));
+        assert_eq!(
+            filter.accept_area_edit(&event(Key::Paste, false)),
+            Some(EntryKey::Paste)
+        );
+        let mut copy = event(Key::Interrupt, false);
+        copy.command = Some(CommandKey::Shortcut(manyui_core::Shortcut {
+            primary: true,
+            shift: false,
+            alt: false,
+            key: ShortcutKey::Letter('c'),
+        }));
+        assert_eq!(filter.accept_area_edit(&copy), Some(EntryKey::Copy));
+        copy.repeat = true;
+        assert_eq!(filter.accept_area_edit(&copy), Some(EntryKey::Nothing));
+        // Outside a text area, Shift with a caret key is the key alone.
+        let unshifted = event(Key::ShiftCaret(CaretKey::Home), false).unshifted();
+        assert_eq!(unshifted.key, Some(Key::Home));
     }
 
     fn typed(text: &str) -> KeyEvent {

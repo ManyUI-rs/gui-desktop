@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+// SPDX-License-Identifier: MIT
+
+//! Text areas on the surface headless (MUI-059 stage 1): typing and Enter
+//! insert, Ctrl+Enter never does, Primary+Enter is OK only on a screen
+//! marked OK, Tab leaves, a paste is normalised and cut, a copy gives the
+//! value, an input method commits, and assistive technology reads a
+//! `MultilineTextInput` with its lines and caret. Each key on a PC and on
+//! a Mac where the platform changes it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::tests::{choice, document, frame, Memory};
+use super::*;
+use manyui_core::{CaretMove, MAX_AREA_INSERT_BYTES, MAX_INSERT_BYTES};
+use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+use accesskit_consumer::{NodeRef, TreeChangeHandler as ChangeHandler};
+
+use crate::access::AccessBridge;
+use crate::clipboard::{Clipboard, ClipboardFailed};
+use crate::keys::{decode, decode_command, decode_text};
+
+const NOWHERE: PhysicalKey = PhysicalKey::Code(KeyCode::Space);
+
+/// A text area named `id` holding `value`, its caret at the end.
+fn area(id: &str, value: &str) -> Widget {
+    let caret = u32::try_from(value.chars().count()).unwrap();
+    Widget::TextArea {
+        id: id.into(),
+        label: "Message".into(),
+        value: Arc::from(value),
+        caret,
+        anchor: caret,
+        max_length: 262_144,
+        max_lines: 65_536,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    }
+}
+
+fn entry(id: &str, value: &str) -> Widget {
+    Widget::TextEntry {
+        id: id.into(),
+        label: "Subject".into(),
+        value: value.into(),
+        caret: u32::try_from(value.chars().count()).unwrap(),
+        max_length: 1024,
+        enabled: true,
+        error: None,
+    }
+}
+
+/// The screen `reply` at `revision`: one text area holding `value`, marked
+/// OK when `ok`, without choices.
+fn reply(revision: u64, value: &str, ok: bool) -> Document {
+    let doc = document("reply", vec![area("body", value)]).with_revision(revision);
+    if ok {
+        doc.with_ok()
+    } else {
+        doc
+    }
+}
+
+/// A surface showing `document` on `platform`, its first frame presented.
+fn shown_on(document: Document, platform: Platform) -> (Surface, Memory) {
+    let mut surface = Surface::new(Theme::default(), crate::MissingGlyphs::Replace).unwrap();
+    surface.resize(1024, 768, 1.0);
+    surface.set_platform(platform);
+    surface.show(document).unwrap();
+    let mut target = Memory::new(2);
+    assert_eq!(frame(&mut surface, &mut target), Presented::Frame);
+    (surface, target)
+}
+
+fn shown(document: Document) -> (Surface, Memory) {
+    shown_on(document, Platform::Pc)
+}
+
+/// A key pressed with `modifiers` on `platform`, as the window decodes it.
+fn pressed(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> KeyEvent {
+    let text = match key {
+        WinitKey::Character(text) if modifiers.is_empty() || modifiers == ModifiersState::SHIFT => {
+            Some(text.as_str())
+        }
+        _ => None,
+    };
+    KeyEvent {
+        key: decode(key, modifiers, platform),
+        command: decode_command(key, NOWHERE, modifiers, platform),
+        text: decode_text(text, modifiers, platform),
+        pressed: true,
+        repeat: false,
+        synthetic: false,
+    }
+}
+
+fn named(key: NamedKey, modifiers: ModifiersState, platform: Platform) -> KeyEvent {
+    pressed(&WinitKey::Named(key), modifiers, platform)
+}
+
+fn letter(text: &str, modifiers: ModifiersState, platform: Platform) -> KeyEvent {
+    pressed(&WinitKey::Character(text.into()), modifiers, platform)
+}
+
+fn typed(text: &str) -> KeyEvent {
+    letter(text, ModifiersState::empty(), Platform::Pc)
+}
+
+fn plain(key: NamedKey) -> KeyEvent {
+    named(key, ModifiersState::empty(), Platform::Pc)
+}
+
+/// Primary on `platform`: Control on a PC, Cmd on a Mac.
+fn primary(platform: Platform) -> ModifiersState {
+    match platform {
+        Platform::Mac => ModifiersState::SUPER,
+        _ => ModifiersState::CONTROL,
+    }
+}
+
+const PLATFORMS: [Platform; 2] = [Platform::Pc, Platform::Mac];
+
+fn edit(screen: &str, widget: &str, revision: u64, edit: TextEdit) -> Input {
+    Input::Entry(EntryIntent {
+        screen_id: screen.into(),
+        revision: Some(revision),
+        widget: widget.into(),
+        edit,
+    })
+}
+
+fn insert(text: &str) -> TextEdit {
+    TextEdit::Insert(text.into())
+}
+
+#[test]
+fn typing_and_enter_insert_into_the_area_and_tab_leaves_it() {
+    let doc = document("reply", vec![area("body", "ab"), choice("send")]).with_revision(1);
+    let (mut surface, mut target) = shown(doc);
+    assert_eq!(surface.focused_entry(), Some("body"));
+    assert!(surface.focused_area());
+    for text in ["s", "é", "ж", "ש"] {
+        assert_eq!(
+            surface.key(typed(text)),
+            edit("reply", "body", 1, insert(text))
+        );
+    }
+    // Enter, and Shift+Enter, insert a line break (TA-22).
+    assert_eq!(
+        surface.key(plain(NamedKey::Enter)),
+        edit("reply", "body", 1, insert("\n"))
+    );
+    let shift_enter = named(NamedKey::Enter, ModifiersState::SHIFT, Platform::Pc);
+    assert_eq!(
+        surface.key(shift_enter),
+        edit("reply", "body", 1, insert("\n"))
+    );
+    // Backspace, Delete, Left and Right edit as in an entry; Primary+Home
+    // and Primary+End go to the value's ends (TA-21).
+    let edits = [
+        (plain(NamedKey::Backspace), TextEdit::Backspace),
+        (plain(NamedKey::Delete), TextEdit::Delete),
+        (plain(NamedKey::ArrowLeft), TextEdit::Caret(CaretMove::Left)),
+        (
+            plain(NamedKey::ArrowRight),
+            TextEdit::Caret(CaretMove::Right),
+        ),
+        (
+            named(NamedKey::Home, ModifiersState::CONTROL, Platform::Pc),
+            TextEdit::Caret(CaretMove::Home),
+        ),
+        (
+            named(NamedKey::End, ModifiersState::CONTROL, Platform::Pc),
+            TextEdit::Caret(CaretMove::End),
+        ),
+    ];
+    for (event, expected) in edits {
+        assert_eq!(surface.key(event), edit("reply", "body", 1, expected));
+    }
+    // Tab leaves the area (TA-22): the keyboard is never trapped.
+    assert_eq!(surface.key(plain(NamedKey::Tab)), Input::Redraw);
+    assert_eq!(surface.focused_entry(), None);
+    assert!(!surface.focused_area());
+    frame(&mut surface, &mut target);
+    let back = named(NamedKey::Tab, ModifiersState::SHIFT, Platform::Pc);
+    assert_eq!(surface.key(back), Input::Redraw);
+    assert!(surface.focused_area());
+}
+
+#[test]
+fn the_vertical_keys_and_the_rows_ends_are_computed_from_the_frame() {
+    let (mut surface, mut target) = shown(reply(1, "first\nsecond", true));
+    // Home: the start of the caret's row, as the frame drew it (TA-21).
+    let home = TextEdit::Caret(CaretMove::To(6));
+    assert_eq!(
+        surface.key(plain(NamedKey::Home)),
+        edit("reply", "body", 1, home)
+    );
+    surface.show(reply(2, "first\nsecond", true)).unwrap();
+    frame(&mut surface, &mut target);
+    // Up: to the first row, computed by the renderer.
+    let up = surface.key(plain(NamedKey::ArrowUp));
+    assert!(
+        matches!(
+            &up,
+            Input::Entry(EntryIntent {
+                edit: TextEdit::Caret(CaretMove::To(n)),
+                revision: Some(2),
+                ..
+            }) if *n <= 5
+        ),
+        "{up:?}"
+    );
+}
+
+#[test]
+fn control_enter_never_inserts_nor_activates_in_an_area() {
+    for platform in PLATFORMS {
+        let (mut surface, _) = shown_on(reply(1, "ab", false), platform);
+        // Primary+Enter, and Control+Enter on a Mac, on a screen not
+        // marked OK: nothing at all.
+        for modifiers in [ModifiersState::CONTROL, primary(platform)] {
+            let input = surface.key(named(NamedKey::Enter, modifiers, platform));
+            assert_eq!(input, Input::Ignored, "{platform:?} {modifiers:?}");
+        }
+        assert!(surface.focused_area());
+    }
+    // On a Mac, Control+Enter is nothing even on a screen marked OK: Cmd
+    // is Primary there.
+    let (mut surface, _) = shown_on(reply(1, "ab", true), Platform::Mac);
+    let control = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Mac);
+    assert_eq!(surface.key(control), Input::Ignored);
+}
+
+#[test]
+fn primary_enter_is_ok_on_a_screen_marked_ok_only() {
+    for platform in PLATFORMS {
+        let enter = || named(NamedKey::Enter, primary(platform), platform);
+        // Without choices: the screen's confirmation (MUI-052).
+        let (mut surface, _) = shown_on(reply(1, "ab", true), platform);
+        assert_eq!(surface.key(enter()), Input::Confirm, "{platform:?}");
+        // Held down, once only.
+        let mut held = enter();
+        held.repeat = true;
+        assert_eq!(surface.key(held), Input::Ignored);
+        // Not marked OK: nothing.
+        let (mut surface, _) = shown_on(reply(1, "ab", false), platform);
+        assert_eq!(surface.key(enter()), Input::Ignored, "{platform:?}");
+        // With a masked field: nothing (MK-06).
+        let secret = Widget::SecretEntry {
+            id: "pass".into(),
+            label: "Passphrase".into(),
+            repeat: None,
+            length: 0,
+            cursor: false,
+        };
+        let doc = document("reply", vec![area("body", "ab"), secret])
+            .with_revision(1)
+            .with_ok();
+        let (mut surface, _) = shown_on(doc, platform);
+        assert!(surface.focused_area());
+        assert_eq!(surface.key(enter()), Input::Ignored, "{platform:?}");
+    }
+}
+
+#[test]
+fn primary_enter_in_an_area_answers_as_enter_in_an_entry() {
+    // The same screen with a text entry and with a text area, marked OK,
+    // with choices: Enter in the entry and Primary+Enter in the area give
+    // the same, press after press (TA-23, MUI-052).
+    let screen = |field: Widget| {
+        document("reply", vec![field, choice("send"), choice("drop")])
+            .with_revision(1)
+            .with_ok()
+    };
+    let (mut in_entry, mut entry_target) = shown(screen(entry("subject", "ab")));
+    let (mut in_area, mut area_target) = shown(screen(area("body", "ab")));
+    let enter = || named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+    let mut given = Vec::new();
+    for _ in 0..2 {
+        let entry = in_entry.key(plain(NamedKey::Enter));
+        let area = in_area.key(enter());
+        assert_eq!(area, entry);
+        given.push(area);
+        frame(&mut in_entry, &mut entry_target);
+        frame(&mut in_area, &mut area_target);
+    }
+    let send = Input::Select(Select {
+        screen_id: "reply".into(),
+        choice_id: "send".into(),
+    });
+    assert!(given.contains(&send), "{given:?}");
+    // Before a frame is presented, nothing.
+    let mut surface = super::tests::surface(screen(area("body", "ab")));
+    assert_eq!(surface.key(enter()), Input::Ignored);
+}
+
+#[test]
+fn primary_enter_shows_a_cursor_out_of_view_before_taking_it() {
+    // Notes push the choices out of view: the first is not drawn whole in
+    // view, so Enter in an entry, and Primary+Enter in an area, show it
+    // first (KG-08a) and take it on the next press.
+    let screen = |field: Widget| {
+        let mut children = vec![field];
+        for index in 0..30 {
+            children.push(Widget::Text {
+                id: format!("note{index}"),
+                text: "A note above the choices.".into(),
+            });
+        }
+        children.extend([choice("send"), choice("drop")]);
+        document("reply", children).with_revision(1).with_ok()
+    };
+    let (mut in_entry, mut entry_target) = shown(screen(entry("subject", "ab")));
+    let (mut in_area, mut area_target) = shown(screen(area("body", "ab")));
+    let enter = || named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+    assert_eq!(in_entry.key(plain(NamedKey::Enter)), Input::Redraw);
+    assert_eq!(in_area.key(enter()), Input::Redraw);
+    assert!(in_area.focused_area());
+    frame(&mut in_entry, &mut entry_target);
+    frame(&mut in_area, &mut area_target);
+    let send = Input::Select(Select {
+        screen_id: "reply".into(),
+        choice_id: "send".into(),
+    });
+    assert_eq!(in_entry.key(plain(NamedKey::Enter)), send);
+    assert_eq!(in_area.key(enter()), send);
+}
+
+#[test]
+fn primary_enter_waits_for_the_answers_to_edits_in_flight() {
+    let (mut surface, mut target) = shown(reply(1, "ab", true));
+    assert_eq!(
+        surface.key(typed("c")),
+        edit("reply", "body", 1, insert("c"))
+    );
+    let enter = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+    // Held, not given on a value the person has not seen.
+    assert_eq!(surface.key(enter.clone()), Input::Ignored);
+    assert_eq!(surface.release_held(), Input::Ignored);
+    surface.show(reply(2, "abc", true)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Confirm);
+    assert_eq!(surface.release_held(), Input::Ignored, "once only");
+    // A key typed meanwhile drops it.
+    surface.key(typed("d"));
+    assert_eq!(surface.key(enter), Input::Ignored);
+    surface.key(typed("e"));
+    surface.show(reply(3, "abcd", true)).unwrap();
+    frame(&mut surface, &mut target);
+    surface.show(reply(4, "abcde", true)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Ignored);
+}
+
+#[test]
+fn primary_enter_in_a_text_entry_is_enter_on_a_screen_marked_ok() {
+    for platform in PLATFORMS {
+        let enter = || named(NamedKey::Enter, primary(platform), platform);
+        let doc = document("reply", vec![entry("subject", "hi")])
+            .with_revision(1)
+            .with_ok();
+        let (mut surface, _) = shown_on(doc, platform);
+        assert_eq!(surface.focused_entry(), Some("subject"));
+        assert_eq!(surface.key(enter()), Input::Confirm, "{platform:?}");
+        let doc = document("reply", vec![entry("subject", "hi")]).with_revision(1);
+        let (mut surface, _) = shown_on(doc, platform);
+        assert_eq!(surface.key(enter()), Input::Ignored, "{platform:?}");
+    }
+    // Outside a field, nothing, never the application's key.
+    let (mut surface, _) = shown(document("s", vec![choice("a")]).with_ok());
+    let enter = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+    assert_eq!(surface.key(enter), Input::Ignored);
+    let home = named(NamedKey::Home, ModifiersState::CONTROL, Platform::Pc);
+    assert_eq!(surface.key(home), Input::Ignored);
+}
+
+/// A clipboard in memory: what it holds, and what was copied to it.
+#[derive(Clone, Default)]
+struct Board {
+    holds: Rc<RefCell<String>>,
+    copied: Rc<RefCell<Vec<String>>>,
+}
+
+impl Board {
+    fn holding(text: &str) -> Self {
+        let board = Self::default();
+        board.holds.replace(text.into());
+        board
+    }
+}
+
+impl Clipboard for Board {
+    fn set_text(&mut self, text: &str) -> Result<(), ClipboardFailed> {
+        self.copied.borrow_mut().push(text.into());
+        Ok(())
+    }
+
+    fn text(&mut self) -> Result<String, ClipboardFailed> {
+        Ok(self.holds.borrow().clone())
+    }
+}
+
+#[test]
+fn a_paste_is_normalised_on_every_platform() {
+    for platform in PLATFORMS {
+        let (mut surface, _) = shown_on(reply(1, "", true), platform);
+        surface.set_clipboard(Some(Box::new(Board::holding("name\tsize\r\nnext\rlast"))));
+        let paste = letter("v", primary(platform), platform);
+        // CR LF and CR become LF, a TAB one space (TA-11).
+        assert_eq!(
+            surface.key(paste),
+            edit("reply", "body", 1, insert("name size\nnext\nlast")),
+            "{platform:?}"
+        );
+        assert_eq!(surface.release_held(), Input::Ignored, "one insert");
+    }
+}
+
+#[test]
+fn a_long_paste_arrives_whole_in_an_area_and_is_refused_in_an_entry() {
+    // Three inserts' worth, in two-byte characters and lines.
+    let line = "é".repeat(999) + "\n";
+    let text = line.repeat(MAX_AREA_INSERT_BYTES * 3 / line.len());
+    assert!(text.len() > 2 * MAX_AREA_INSERT_BYTES);
+    let (mut surface, mut target) = shown(reply(1, "", true));
+    surface.set_clipboard(Some(Box::new(Board::holding(&text))));
+    let mut pasted = String::new();
+    let mut parts = 0;
+    let mut input = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
+    while let Input::Entry(EntryIntent {
+        edit: TextEdit::Insert(part),
+        widget,
+        ..
+    }) = input
+    {
+        assert_eq!(widget, "body");
+        assert!(part.len() <= MAX_AREA_INSERT_BYTES);
+        pasted.push_str(&part);
+        parts += 1;
+        // The host answers, a frame is presented, the next one follows.
+        surface.show(reply(1 + parts, "", true)).unwrap();
+        frame(&mut surface, &mut target);
+        input = surface.release_held();
+    }
+    assert_eq!(input, Input::Ignored);
+    assert!(parts >= 3, "{parts}");
+    assert_eq!(pasted, text, "in full, in order");
+    // A key typed during a long paste drops the rest.
+    surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
+    surface.key(typed("x"));
+    assert_eq!(surface.release_held(), Input::Ignored);
+
+    // The same paste into a text entry: one insert, refused whole, never
+    // cut (MUI-048).
+    assert!(text.len() > MAX_INSERT_BYTES);
+    let doc = document("form", vec![entry("subject", "")])
+        .with_revision(1)
+        .with_ok();
+    let (mut surface, _) = shown(doc);
+    surface.set_clipboard(Some(Box::new(Board::holding(&text))));
+    let input = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
+    assert!(!matches!(input, Input::Entry(_)), "{input:?}");
+    assert_eq!(surface.release_held(), Input::Ignored);
+}
+
+#[test]
+fn primary_c_copies_the_whole_value_and_never_interrupts_in_an_area() {
+    for platform in PLATFORMS {
+        let (mut surface, _) = shown_on(reply(1, "Dear all,\nsee below.", true), platform);
+        let board = Board::default();
+        surface.set_clipboard(Some(Box::new(board.clone())));
+        let copy = letter("c", primary(platform), platform);
+        assert_eq!(surface.key(copy.clone()), Input::Ignored, "{platform:?}");
+        let expected = if cfg!(target_os = "windows") {
+            "Dear all,\r\nsee below."
+        } else {
+            "Dear all,\nsee below."
+        };
+        assert_eq!(board.copied.borrow().as_slice(), [expected]);
+        // Held down, once only.
+        let mut held = copy;
+        held.repeat = true;
+        assert_eq!(surface.key(held), Input::Ignored);
+        assert_eq!(board.copied.borrow().len(), 1);
+        // Primary+X, Primary+A, Primary+Z and Primary+Y give nothing yet
+        // (TA-60), nor does Shift with a caret key.
+        for key in ["x", "a", "z", "y"] {
+            let event = letter(key, primary(platform), platform);
+            assert_eq!(surface.key(event), Input::Ignored, "{key}");
+        }
+        let redo = letter("z", primary(platform) | ModifiersState::SHIFT, platform);
+        assert_eq!(surface.key(redo), Input::Ignored);
+        for caret in [NamedKey::ArrowLeft, NamedKey::ArrowUp, NamedKey::End] {
+            let event = named(caret, ModifiersState::SHIFT, platform);
+            assert_eq!(surface.key(event), Input::Ignored, "{caret:?}");
+        }
+        assert_eq!(board.copied.borrow().len(), 1);
+        // Control+Q still interrupts.
+        let quit = letter("q", ModifiersState::CONTROL, platform);
+        assert_eq!(surface.key(quit), Input::Interrupt);
+    }
+    // An empty value copies nothing.
+    let (mut surface, _) = shown(reply(1, "", true));
+    let board = Board::default();
+    surface.set_clipboard(Some(Box::new(board.clone())));
+    surface.key(letter("c", ModifiersState::CONTROL, Platform::Pc));
+    assert!(board.copied.borrow().is_empty());
+}
+
+#[test]
+fn outside_an_area_shift_with_a_caret_key_is_the_key_alone() {
+    let doc = document("form", vec![entry("subject", "ab")]).with_revision(1);
+    let (mut surface, _) = shown(doc);
+    let left = named(NamedKey::ArrowLeft, ModifiersState::SHIFT, Platform::Pc);
+    assert_eq!(
+        surface.key(left),
+        edit("form", "subject", 1, TextEdit::Caret(CaretMove::Left))
+    );
+    let (mut surface, _) = shown(document("s", vec![choice("a"), choice("b")]));
+    let down = named(NamedKey::ArrowDown, ModifiersState::SHIFT, Platform::Pc);
+    assert_eq!(surface.key(down), Input::Redraw);
+}
+
+#[test]
+fn an_input_method_commits_into_the_area_at_its_caret() {
+    let (mut surface, _) = shown(reply(1, "ab", true));
+    surface.set_composing(true);
+    // While it composes, neither keys nor Enter act (TA-22, TA-53).
+    assert_eq!(surface.key(typed("n")), Input::Ignored);
+    assert_eq!(surface.key(plain(NamedKey::Enter)), Input::Ignored);
+    let enter = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+    assert_eq!(surface.key(enter), Input::Ignored);
+    assert_eq!(
+        surface.commit("日本"),
+        edit("reply", "body", 1, insert("日本"))
+    );
+    assert_eq!(
+        surface.key(typed("a")),
+        edit("reply", "body", 1, insert("a"))
+    );
+}
+
+#[test]
+fn the_input_methods_place_is_the_caret_on_its_row() {
+    let (surface, _) = shown(reply(1, "first line\nsecond", true));
+    let node = surface.accessibility().unwrap().get("widget:body").unwrap();
+    let rect = surface
+        .shown_targets()
+        .unwrap()
+        .rect(node.target.unwrap())
+        .unwrap();
+    let caret = surface.focused_entry_rect().unwrap();
+    assert_ne!(caret, rect, "the caret, not the box");
+    // Inside the box, on the second row, after its first characters.
+    assert!(
+        caret.x > rect.x + 20 && caret.x < rect.x + rect.width / 2,
+        "{caret:?} {rect:?}"
+    );
+    assert!(caret.y > rect.y && caret.y + caret.height <= rect.y + rect.height);
+    assert!(
+        caret.height > 0 && caret.height < rect.height / 2,
+        "{caret:?}"
+    );
+    let first = shown(reply(1, "", true)).0.focused_entry_rect().unwrap();
+    assert!(first.y < caret.y, "{first:?} {caret:?}");
+}
+
+#[test]
+fn assistive_technology_reads_a_multiline_text_input() {
+    use accesskit::Role as AkRole;
+    use accesskit_consumer::Tree;
+
+    let (mut surface, mut target) = shown(reply(1, "Dear all,\nsee below.", true));
+    let mut bridge = AccessBridge::new("Mail");
+    let first = bridge.update(surface.accessibility());
+    let areas = find(&first, AkRole::MultilineTextInput);
+    assert_eq!(areas.len(), 1);
+    let (area_id, node) = areas[0];
+    assert_eq!(node.label(), Some("Message"));
+    assert_eq!(node.value(), Some("Dear all,\nsee below."));
+    let runs = find(&first, AkRole::TextRun);
+    let values: Vec<_> = runs.iter().filter_map(|(_, run)| run.value()).collect();
+    assert_eq!(values, ["Dear all,\n", "see below."]);
+    // The caret, at the end, collapsed in the second line's run.
+    let selection = node.text_selection().unwrap();
+    assert_eq!(selection.anchor, selection.focus);
+    assert_eq!(selection.focus.node, runs[1].0);
+    assert_eq!(selection.focus.character_index, 10);
+    // What a screen reader reads, through AccessKit's consumer.
+    let mut tree = Tree::new(first, true);
+    let text = |tree: &Tree| {
+        let state = tree.state();
+        let area = located(state.root(), area_id).unwrap();
+        assert!(area.supports_text_ranges());
+        area.document_range().text()
+    };
+    assert_eq!(text(&tree), "Dear all,\nsee below.");
+    // An edit of the second line sends that line's run only; the first
+    // is kept as it was.
+    surface
+        .show(reply(2, "Dear all,\nsee below!", true))
+        .unwrap();
+    frame(&mut surface, &mut target);
+    let second = bridge.update(surface.accessibility());
+    let runs = find(&second, AkRole::TextRun);
+    let values: Vec<_> = runs.iter().filter_map(|(_, run)| run.value()).collect();
+    assert_eq!(values, ["see below!"]);
+    tree.update_and_process_changes(second, &mut NoChanges);
+    assert_eq!(text(&tree), "Dear all,\nsee below!");
+    // Asked for the first tree again, every run is given.
+    bridge.forget_sent();
+    let whole = bridge.update(surface.accessibility());
+    assert_eq!(find(&whole, AkRole::TextRun).len(), 2);
+    // A caret set by assistive technology in the second line's run.
+    let request = accesskit::ActionRequest {
+        action: accesskit::Action::SetTextSelection,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: area_id,
+        data: Some(accesskit::ActionData::SetTextSelection(
+            accesskit::TextSelection {
+                anchor: accesskit::TextPosition {
+                    node: find(&whole, AkRole::TextRun)[1].0,
+                    character_index: 3,
+                },
+                focus: accesskit::TextPosition {
+                    node: find(&whole, AkRole::TextRun)[1].0,
+                    character_index: 3,
+                },
+            },
+        )),
+    };
+    assert_eq!(
+        bridge.request(&request),
+        Some(("widget:body", AccessAction::SetCaret(13)))
+    );
+}
+
+/// The nodes of `update` with `role`, in order.
+fn find(
+    update: &accesskit::TreeUpdate,
+    role: accesskit::Role,
+) -> Vec<(accesskit::NodeId, &accesskit::Node)> {
+    update
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == role)
+        .map(|(id, node)| (*id, node))
+        .collect()
+}
+
+/// The node of `tree` whose AccessKit ID is `id`.
+fn located(node: NodeRef<'_>, id: accesskit::NodeId) -> Option<NodeRef<'_>> {
+    if node.locate().0 == id {
+        return Some(node);
+    }
+    node.children().find_map(|child| located(child, id))
+}
+
+struct NoChanges;
+
+impl ChangeHandler for NoChanges {
+    fn node_added(&mut self, _: &NodeRef) {}
+    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+    fn node_removed(&mut self, _: &NodeRef) {}
+}

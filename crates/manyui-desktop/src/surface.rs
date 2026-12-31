@@ -28,6 +28,19 @@
 //! typed right after Tab goes to the entry Tab reached, as in the text
 //! console, even before the frame showing it is presented.
 //!
+//! # Text areas (MUI-059 stage 1)
+//!
+//! A text area is edited as a text entry, through [`Input::Entry`], with
+//! its own keys ([`Surface::key`]): Enter inserts a line break, the
+//! vertical keys and the visual row's ends are the renderer's, computed
+//! from the frame on screen, Primary+V pastes through `paste_keys`, whose
+//! inserts after the first go out one per presented frame
+//! ([`Surface::release_held`]), Primary+C copies the whole value of the
+//! frame on screen, and Primary+Enter is the screen's OK on a screen
+//! marked `with_ok()` (TA-23): the surface gives what OK gives, from the
+//! frame on screen, since the renderer turns its Enter into a line break
+//! there (see `Surface::area_ok`).
+//!
 //! # Commands (MUI-068)
 //!
 //! A screen may declare commands on the rows and tiles of a tree, table
@@ -57,15 +70,18 @@
 //! the rest, and sends nothing (LR-29): the split is the controller's,
 //! which a new canvas keeps.
 
+use std::collections::VecDeque;
+
 use manyui_core::{
     has_menus, is_public_text, CommandIntent, Document, EntryIntent, ItemIntent, Labels, Select,
     SplitIntent, TextEdit, Widget,
 };
+use manyui_gate::Controller as _;
 use manyui_raster::{
-    AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken, GateError,
-    GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey, RasterOutcome,
-    RasterPage, Scale, SideBySide, SplitMove, StrokeCacheStats, Target, Targets,
-    MAX_STROKE_CACHE_AREAS,
+    paste_keys, AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken,
+    GateError, GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey,
+    RasterOutcome, RasterPage, Role, Scale, SideBySide, SplitMove, StrokeCacheStats, Target,
+    Targets, MAX_STROKE_CACHE_AREAS,
 };
 
 use crate::access::{AccessAction, Commands, Instruments, Locale};
@@ -76,6 +92,7 @@ use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
 
+mod caret;
 mod commands;
 
 /// Lines of body text assumed before any frame is presented.
@@ -216,6 +233,8 @@ pub enum Input {
     /// ([`Surface::show`]): edits typed meanwhile compose on that answer,
     /// and Enter waits for it ([`Surface::release_held`]). Never a
     /// masked field's (`Widget::SecretEntry` takes no key, MUI-047).
+    /// For a text area (MUI-059), applied with `TextEdit::apply_area`; a
+    /// long paste comes as several, in order.
     Entry(EntryIntent),
     /// A command on a row or tile, or on a tree, table or tiles (MUI-068),
     /// already checked against the document shown: an entry chosen in the
@@ -317,6 +336,32 @@ pub struct Surface {
     /// What the document drawn on screen declares of commands, published
     /// with its accessibility tree.
     commands: Option<Commands>,
+    /// The focused text entry of the state keys act on is a text area
+    /// (MUI-059).
+    area: bool,
+    /// Edits are in flight in the state keys act on, while a text area has
+    /// the focus: Primary+Enter waits for their answers.
+    in_flight: bool,
+    /// Primary+Enter in a text area, held while edits were in flight
+    /// (TA-23, MUI-048 §4): given by [`Surface::release_held`] once they
+    /// are answered, dropped by any other key.
+    held_ok: bool,
+    /// The inserts of a paste into a text area not given yet (TA-13).
+    pasting: Option<Paste>,
+    /// The caret of the focused text area in the frame on screen, in
+    /// physical pixels, where the window puts an input method's
+    /// candidates.
+    caret: Option<PixelRect>,
+}
+
+/// The rest of a paste into a text area (MUI-059 TA-13): the inserts
+/// `paste_keys` cut it into that are not given yet, for that area of that
+/// screen only.
+#[derive(Debug)]
+struct Paste {
+    screen: String,
+    widget: String,
+    rest: VecDeque<RasterKey>,
 }
 
 impl std::fmt::Debug for Surface {
@@ -376,6 +421,11 @@ impl Surface {
             drag: None,
             platform: Platform::current(),
             commands: None,
+            area: false,
+            in_flight: false,
+            held_ok: false,
+            pasting: None,
+            caret: None,
         })
     }
 
@@ -766,6 +816,7 @@ impl Surface {
         }
         self.pending = None;
         self.queued = None;
+        self.held_ok = false;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
@@ -861,6 +912,7 @@ impl Surface {
             self.instruments = None;
             self.locale = None;
             self.commands = None;
+            self.caret = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
@@ -871,6 +923,7 @@ impl Surface {
             self.locale = None;
             self.commands = None;
             self.queued = None;
+            self.caret = None;
             return Ok(Presented::Background);
         }
         let Some((token, targets, access, instruments, locale, commands)) = self.pending.take()
@@ -884,6 +937,7 @@ impl Surface {
         self.instruments = Some(instruments);
         self.locale = Some(locale);
         self.commands = Some(commands);
+        self.caret = None;
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -891,6 +945,7 @@ impl Surface {
             Ok(()) => {
                 // The gate's controller is now the one this frame drew.
                 self.refresh_entry();
+                self.caret = self.area_caret();
                 Ok(Presented::Frame)
             }
             Err(error) => {
@@ -1110,7 +1165,32 @@ impl Surface {
     /// held. A letter there is never [`Input::Key`]. Enter answers only a
     /// screen marked `with_ok()`, as OK does, and otherwise selects nothing
     /// (MUI-052); Escape is Back, Tab and Shift+Tab move the focus, and
-    /// Control+C and Control+Q interrupt, as elsewhere.
+    /// Control+C and Control+Q interrupt, as elsewhere. Primary+Home and
+    /// Primary+End move the caret to the start and end of the value, as
+    /// Home and End do there. Primary+Enter (Control+Enter, Cmd+Enter on
+    /// macOS) does what Enter does on a screen marked `with_ok()` that
+    /// holds no masked field, and nothing elsewhere (TA-23a, MK-06).
+    ///
+    /// While a text area has the focus (MUI-059 stage 1, [`Self::focused_area`]),
+    /// the text typed is inserted and Enter inserts a line break (LF);
+    /// Backspace, Delete, Left and Right edit as in an entry; Up, Down, Page
+    /// Up, Page Down, Home and End (the ends of the visual row) are the
+    /// renderer's, which sends the caret's new place computed from the
+    /// frame on screen, held behind edits in flight (TA-21); Primary+Home
+    /// and Primary+End go to the start and end of the value. Primary+V
+    /// pastes the clipboard's plain text through `paste_keys` (TA-11,
+    /// TA-13, TA-30): line breaks made LF, each TAB one space, other
+    /// controls removed, cut at grapheme clusters into inserts of at most
+    /// `MAX_AREA_INSERT_BYTES`, the first given at once and each other
+    /// after a presented frame ([`Self::release_held`]); a key typed
+    /// meanwhile drops the rest. Primary+C copies the whole value of the
+    /// frame on screen as plain text (TA-31: there is no selection yet),
+    /// never Interrupt there, even on a PC; Control+Q stays Interrupt.
+    /// Primary+Enter is the screen's OK on a screen marked `with_ok()` that
+    /// holds no masked field (TA-23, MK-06), and nothing elsewhere: never a
+    /// line break. Tab and Shift+Tab leave the area, Escape is Back. Shift
+    /// with a caret key, Primary+A, Primary+X, Primary+Z and Primary+Y give
+    /// nothing until selections and undo come (TA-60).
     ///
     /// While a tree, table or tiles has the focus, it also takes the keys
     /// it uses, as in the text console: Left and Right in a tree, a table
@@ -1140,7 +1220,28 @@ impl Surface {
     /// falling to the entry. A command key the renderer refuses gives
     /// [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
-        let edit = if self.entry.is_some() {
+        let typed = event.key.is_some() || event.text.is_some() || event.command.is_some();
+        if typed && event.pressed && !event.synthetic {
+            // A key typed after a paste or a held Primary+Enter: the person
+            // has gone on (MUI-048 §4).
+            self.pasting = None;
+            self.held_ok = false;
+        }
+        if self.area {
+            if let Some(edit) = self.keys.accept_area_edit(&event) {
+                self.queued = None;
+                self.clicks.reset();
+                return match edit {
+                    EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
+                    EntryKey::Paste => self.paste_area(),
+                    EntryKey::Copy => self.copy_area(),
+                    EntryKey::Nothing => Input::Ignored,
+                };
+            }
+        }
+        // Outside a text area, Shift with a caret key is the key alone.
+        let event = event.unshifted();
+        let edit = if self.entry.is_some() && !self.area {
             self.keys.accept_edit(&event)
         } else {
             None
@@ -1151,7 +1252,7 @@ impl Surface {
             return match edit {
                 EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
                 EntryKey::Paste => self.paste(),
-                EntryKey::Nothing => Input::Ignored,
+                EntryKey::Copy | EntryKey::Nothing => Input::Ignored,
             };
         }
         // Control+Q, and Control+C but where it is Copy, are Interrupt,
@@ -1175,6 +1276,12 @@ impl Surface {
         };
         self.queued = None;
         self.clicks.reset();
+        match key {
+            Key::PrimaryEnter => return self.primary_enter(),
+            // A field's keys only (TA-21), and nothing elsewhere.
+            Key::PrimaryHome | Key::PrimaryEnd => return Input::Ignored,
+            _ => {}
+        }
         let raster = key.raster().or_else(|| self.collection_key(key));
         match raster.or_else(|| self.splitter_key(key)) {
             Some(raster) => self.handle(raster),
@@ -1225,6 +1332,8 @@ impl Surface {
         if self.entry.is_none() || text.is_empty() {
             return Input::Ignored;
         }
+        self.pasting = None;
+        self.held_ok = false;
         self.queued = None;
         self.clicks.reset();
         self.handle(RasterKey::Edit(TextEdit::Insert(text.to_owned())))
@@ -1241,13 +1350,29 @@ impl Surface {
         self.entry.as_deref()
     }
 
+    /// Whether the focused text entry ([`Self::focused_entry`]) is a text
+    /// area (MUI-059): Enter inserts a line break there, and Primary+Enter
+    /// is the screen's OK on a screen marked `with_ok()`.
+    #[must_use]
+    pub fn focused_area(&self) -> bool {
+        self.area
+    }
+
     /// The box of the focused text entry in the frame on screen, in
     /// physical pixels of the window: where the window puts an input
-    /// method's candidates (`Window::set_ime_cursor_area`). `None` without
-    /// a focused entry, or when the frame on screen draws no box for it
-    /// (scrolled out of view, or drawn as text in a narrow column).
+    /// method's candidates (`Window::set_ime_cursor_area`). For a text area
+    /// (MUI-059 TA-53), the caret's place on its row in that frame, about
+    /// 2 pixels wide and one row high, or the area's box when the frame does
+    /// not show the caret's row. `None` without a focused entry, or when
+    /// the frame on screen draws no box for it (scrolled out of view, or
+    /// drawn as text in a narrow column).
     #[must_use]
     pub fn focused_entry_rect(&self) -> Option<PixelRect> {
+        if self.area {
+            if let Some(caret) = self.caret {
+                return Some(caret);
+            }
+        }
         let id = self.entry.as_deref()?;
         let node = self.access.as_ref()?.get(&format!("widget:{id}"))?;
         self.shown.as_ref()?.rect(node.target?)
@@ -1280,11 +1405,208 @@ impl Surface {
     /// something, as read on a copy of the gate's controller after every
     /// change, and otherwise gives [`Input::Ignored`] and leaves the gate
     /// as it was.
+    ///
+    /// In a text area (MUI-059), it also gives Primary+Enter held while
+    /// edits were in flight, once they are answered, and otherwise the next
+    /// insert of a paste cut into several (TA-13), one per call, while that
+    /// area keeps the focus on that screen.
     pub fn release_held(&mut self) -> Input {
-        if !self.releases {
+        if self.releases {
+            return self.handle(RasterKey::ReleaseHeld);
+        }
+        if self.held_ok && self.area && !self.in_flight {
+            self.held_ok = false;
+            return self.area_ok();
+        }
+        self.next_paste()
+    }
+
+    /// The next insert of a paste into a text area, while that area of
+    /// that screen has the focus; the rest is dropped otherwise.
+    fn next_paste(&mut self) -> Input {
+        let Some(mut paste) = self.pasting.take() else {
+            return Input::Ignored;
+        };
+        let screen = self.document().map(Document::screen_id);
+        let focused = self.area
+            && self.entry.as_deref() == Some(paste.widget.as_str())
+            && screen == Some(paste.screen.as_str());
+        if !focused {
             return Input::Ignored;
         }
-        self.handle(RasterKey::ReleaseHeld)
+        let Some(key) = paste.rest.pop_front() else {
+            return Input::Ignored;
+        };
+        let input = self.handle(key);
+        if matches!(input, Input::Entry(_)) && !paste.rest.is_empty() {
+            self.pasting = Some(paste);
+        }
+        input
+    }
+
+    /// Primary+V in the focused text area (MUI-059 TA-30): the clipboard's
+    /// plain text through `paste_keys` (TA-11, TA-13), the first insert at
+    /// once and the others from [`Self::release_held`], one per presented
+    /// frame. Read on this key only; a value is public (TA-03).
+    fn paste_area(&mut self) -> Input {
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return Input::Ignored;
+        };
+        let text = match clipboard.text() {
+            Ok(text) if !text.is_empty() => text,
+            _ => return Input::Ignored,
+        };
+        let mut keys: VecDeque<RasterKey> = paste_keys(&text).into();
+        let Some(first) = keys.pop_front() else {
+            return Input::Ignored;
+        };
+        let input = self.handle(first);
+        let screen = self
+            .document()
+            .map(|document| document.screen_id().to_owned());
+        if let (Input::Entry(intent), Some(screen)) = (&input, screen) {
+            if !keys.is_empty() {
+                self.pasting = Some(Paste {
+                    screen,
+                    widget: intent.widget.clone(),
+                    rest: keys,
+                });
+            }
+        }
+        input
+    }
+
+    /// Primary+C in the focused text area (MUI-059 TA-31): its whole value
+    /// as the frame on screen shows it, as plain text, LF line breaks (CR
+    /// LF on Windows, whose clipboard text ends each line so). Nothing
+    /// when a line holds another control or a bidirectional formatting
+    /// character ([`is_public_text`], as [`Self::copy_text`]), when the
+    /// value is empty, or without a clipboard. Never the application's.
+    fn copy_area(&mut self) -> Input {
+        let Some(id) = self.entry.as_deref() else {
+            return Input::Ignored;
+        };
+        let value = self
+            .access
+            .as_ref()
+            .and_then(|tree| tree.get(&format!("widget:{id}")))
+            .filter(|node| node.role == Role::MultilineTextInput)
+            .and_then(|node| node.value.clone());
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            return Input::Ignored;
+        };
+        if !value.split('\n').all(is_public_text) {
+            return Input::Ignored;
+        }
+        let text = if cfg!(target_os = "windows") {
+            value.replace('\n', "\r\n")
+        } else {
+            value
+        };
+        if let Some(clipboard) = self.clipboard.as_mut() {
+            // A refusal of the platform's copies nothing.
+            let _ = clipboard.set_text(&text);
+        }
+        Input::Ignored
+    }
+
+    /// Primary+Enter (TA-23, TA-23a): in a text area, the screen's OK
+    /// ([`Self::area_ok`]); in a text entry, Enter; only on a screen marked
+    /// `with_ok()` holding no masked field (MK-06), with no row menu open,
+    /// and nothing elsewhere.
+    fn primary_enter(&mut self) -> Input {
+        let answers = self
+            .document()
+            .is_some_and(|document| document.has_ok() && !document.has_secret_entry());
+        if !answers || self.menu || self.entry.is_none() {
+            return Input::Ignored;
+        }
+        if self.area {
+            self.area_ok()
+        } else {
+            self.handle(RasterKey::Activate)
+        }
+    }
+
+    /// Primary+Enter in a text area on a screen marked OK (TA-23): what OK
+    /// gives under the MUI-052 amendment, read from the frame on screen,
+    /// since the renderer makes its Enter a line break in an area and has
+    /// no key for this yet (`manyui-raster` 6281452).
+    ///
+    /// Held while edits are in flight, given by [`Self::release_held`].
+    /// Nothing unless a frame is presented and no key moved the focus
+    /// since ([`ControllerGate::can_act`]). Without choices,
+    /// [`Input::Confirm`]. With choices, the list's cursor when it is an
+    /// enabled option that answers OK (the first choice, or one the frame
+    /// on screen marks as OK's answer, KG-07) and the person has seen it
+    /// ([`HostActivation::can_act_on_choice`]); a cursor not seen is shown
+    /// first ([`HostActivation::reveal_focused_choice`], KG-08a, KG-08d),
+    /// and the next press acts. With no cursor, or one on a later choice
+    /// drawn as a button, it gives nothing: the renderer's step that puts
+    /// the cursor on the first choice cannot be reached from here.
+    fn area_ok(&mut self) -> Input {
+        if self.in_flight {
+            self.held_ok = true;
+            return Input::Ignored;
+        }
+        let Some(gate) = &mut self.gate else {
+            return Input::Ignored;
+        };
+        if !gate.can_act() {
+            return Input::Ignored;
+        }
+        let document = gate.document();
+        let screen = document.choice_screen();
+        if screen.choices.is_empty() {
+            self.redraw = true;
+            return Input::Confirm;
+        }
+        let Some(id) = gate.focused_choice().map(str::to_owned) else {
+            return Input::Ignored;
+        };
+        let Some(index) = screen.choices.iter().position(|choice| choice.id == id) else {
+            return Input::Ignored;
+        };
+        if !screen.choices[index].enabled || document.is_action(&id) {
+            return Input::Ignored;
+        }
+        let marked = self
+            .access
+            .as_ref()
+            .and_then(|tree| tree.get(&format!("choice:{id}")))
+            .is_some_and(|node| node.selected == Some(true));
+        if (index == 0 || marked) && gate.can_act_on_choice() {
+            self.redraw = true;
+            return Input::Select(Select {
+                screen_id: screen.id,
+                choice_id: id,
+            });
+        }
+        if gate.reveal_focused_choice() {
+            self.queued = None;
+            self.clicks.reset();
+            self.redraw = true;
+            self.refresh_entry();
+            return Input::Redraw;
+        }
+        Input::Ignored
+    }
+
+    /// The caret of the focused text area in the frame on screen, in
+    /// physical pixels (TA-53), found on the frame's pointer targets.
+    fn area_caret(&self) -> Option<PixelRect> {
+        if !self.area {
+            return None;
+        }
+        let id = self.entry.as_deref()?;
+        let node = self.access.as_ref()?.get(&format!("widget:{id}"))?;
+        let Some(Target::Entry { entry, .. }) = node.target else {
+            return None;
+        };
+        let targets = self.shown.as_ref()?;
+        let rect = targets.rect(node.target?)?;
+        let line = self.gate.as_ref()?.page()?.line;
+        caret::caret_rect(targets, entry, node.caret?, rect, line)
     }
 
     /// Control+V in the focused text entry: the clipboard's text as one
@@ -1477,6 +1799,8 @@ impl Surface {
         self.releases = state.releases;
         self.menu = state.menu;
         self.splitter = state.splitter;
+        self.area = state.area;
+        self.in_flight = state.in_flight;
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -1491,6 +1815,8 @@ impl Surface {
             self.wheel.reset();
             self.queued = None;
             self.drag = None;
+            self.pasting = None;
+            self.held_ok = false;
         }
     }
 
@@ -1546,6 +1872,7 @@ impl Surface {
         self.instruments = None;
         self.locale = None;
         self.commands = None;
+        self.caret = None;
         // A new canvas: no drag goes on from the old one. The splits are
         // the controller's, kept (MUI-070 LR-29).
         self.drag = None;
@@ -1571,6 +1898,10 @@ struct EntryState {
     menu: bool,
     /// A splitter between layout regions has the focus (MUI-070 LR-30).
     splitter: bool,
+    /// The focused text entry is a text area (MUI-059).
+    area: bool,
+    /// Edits are in flight while a text area has the focus.
+    in_flight: bool,
 }
 
 /// The focused text entry of the state keys act on, whether
@@ -1601,11 +1932,21 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
         let given = controller.release(document);
         let released = held && controller.held_key().is_none();
         let reached = matches!(given, Ok(outcome) if outcome != RasterOutcome::Continue);
+        let focused = controller.focused_entry().map(str::to_owned);
+        let area = controller.focused_area().is_some();
+        // In a text area Home is computed from the frame and held while
+        // edits are in flight, and only then (TA-21): held on this copy,
+        // it says some are, which the controller tells no other way.
+        let in_flight = area
+            && controller.handle(document, RasterKey::Top).is_ok()
+            && controller.held_key() == Some(&RasterKey::Top);
         state = Some(EntryState {
-            focused: controller.focused_entry().map(str::to_owned),
+            focused,
             releases: released || reached,
             menu,
             splitter,
+            area,
+            in_flight,
         });
         Err(())
     });
@@ -1613,11 +1954,12 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
 }
 
 /// Whether the state keys act on is read for `document` after each change
-/// ([`Surface::refresh_entry`]): it has a text entry, a row menu, layout
+/// ([`Surface::refresh_entry`]): it has a text entry or area, a row menu, layout
 /// regions, whose splitters take Left and Right, or a tree or table, whose
 /// `need` may be reached by a later revision (MUI-026, MUI-027).
 fn probed(document: &Document) -> bool {
     document.has_entry()
+        || document.has_text_area()
         || has_menus(document)
         || !document.regions().is_empty()
         || document
@@ -1662,6 +2004,8 @@ fn has_slot(document: &Document) -> bool {
 
 #[cfg(test)]
 mod access_tests;
+#[cfg(test)]
+mod area_tests;
 #[cfg(test)]
 mod collection_tests;
 #[cfg(test)]

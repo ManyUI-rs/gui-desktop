@@ -18,9 +18,9 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "bf85efb66f0196b54b98082beb52c7834708d7ea" }
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "4cedf12da9ff7ab0f2b7d3af508810d2bfb63087" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "4cedf12da9ff7ab0f2b7d3af508810d2bfb63087" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "6281452a4d69e9875cc60d60967b5d6b2ce477df" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "03069fef5c6d2a077b87a77e0bb3dfbf270af952" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "03069fef5c6d2a077b87a77e0bb3dfbf270af952" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11 (the
 # features), and on macOS (AppKit) and Windows (Win32), always built.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
@@ -98,6 +98,13 @@ test = true
 name = "form"
 # Two text entries a person types into (MUI-048), whose values the
 # application owns; its test types, edits and checks them headless.
+test = true
+
+[[example]]
+name = "reply"
+# A short reply in a text area (MUI-059 stage 1) on a screen marked OK;
+# its test types, breaks a line, pastes, copies and sends with
+# Control+Enter headless.
 test = true
 
 [[example]]
