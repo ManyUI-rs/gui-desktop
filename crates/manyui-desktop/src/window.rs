@@ -12,9 +12,12 @@
 //!
 //! The window is exposed to assistive technology with `accesskit_winit`
 //! (AT-SPI on Linux): the adapter is created before the window is shown,
-//! the tree of each presented frame is given after its present, and the
-//! actions asked come back through the event loop to
-//! [`Surface::access_action`].
+//! the tree of each presented frame is given after its present, with the
+//! frame's focus as AccessKit's focus, and the actions asked come back
+//! through the event loop to [`Surface::access_action`]. On a new screen
+//! marked with an initial focus (MUI-075), that first tree's focus is the
+//! zone's node, the focused row within a tree or table, said as any focus
+//! on a new screen is, with no live region (IF-27).
 //!
 //! Text entries (MUI-048 §5): the text a key types comes from the keyboard
 //! layout, which xkb gives `winit` on Wayland and X11 (`KeyEvent::text`,
