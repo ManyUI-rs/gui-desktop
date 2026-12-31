@@ -157,7 +157,8 @@
 //! Each frame drawn comes with its accessibility tree
 //! ([`manyui_raster::AccessTree`]); the surface publishes it only once the
 //! frame is presented ([`Surface::accessibility`]) and the window gives it
-//! to AccessKit (AT-SPI on Linux) after every presented frame, focus
+//! to AccessKit (AT-SPI on Linux, NSAccessibility on macOS, UI
+//! Automation on Windows) after every presented frame, focus
 //! following the controller's ([`access`]). What assistive technology asks
 //! (focus, click, expand, collapse, scroll into view, show a row's menu)
 //! goes through the same gate as keys and clicks
@@ -172,7 +173,7 @@
 //! area's own coordinates, pressure, tilt, distance, buttons and frames.
 //! A pen event is input to the host, never an intent: it activates
 //! nothing. The host keeps the strokes and shows them in its next
-//! document. No pen input on X11.
+//! document. No pen input on X11, macOS or Windows (MUI-060 PF-10).
 //!
 //! A host that shows a new document on each pen event turns the stroke
 //! cache on ([`WindowOptions::stroke_cache`], or

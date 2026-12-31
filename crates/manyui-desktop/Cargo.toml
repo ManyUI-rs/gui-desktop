@@ -1,6 +1,6 @@
 [package]
 name = "manyui-desktop"
-description = "Draws public ManyUI documents in a desktop window (Wayland, X11) with manyui-raster"
+description = "Draws public ManyUI documents in a desktop window (Wayland, X11; macOS and Windows not qualified) with manyui-raster"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,17 +21,29 @@ readme = "../../README.md"
 manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "f513e2e1d3f041269aadb39431779ab79686ad92" }
 manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "e1687ecb405fc32247ed62a06b1695f871d8c373" }
 manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "e1687ecb405fc32247ed62a06b1695f871d8c373" }
-# Apache-2.0 OR MIT: the window and its events, on Wayland and X11.
+# Apache-2.0 OR MIT: the window and its events, on Wayland and X11 (the
+# features), and on macOS (AppKit) and Windows (Win32), always built.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
-# MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor.
+# MIT OR Apache-2.0: a u32 XRGB buffer presented to the compositor
+# (Core Graphics on macOS, GDI on Windows).
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 # MIT OR Apache-2.0: the accessibility tree given to assistive technology
-# (stage 5), and its winit adapter (Apache-2.0), AT-SPI over D-Bus on Linux.
+# (stage 5), and its winit adapter (Apache-2.0): AT-SPI over D-Bus on Linux
+# (`accesskit_unix`, which brings zbus, built for Linux only), the
+# NSAccessibility adapter on macOS and UI Automation on Windows.
 accesskit = "0.25"
 accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
 # MIT OR Apache-2.0: the system clipboard for `Surface::copy_text`, on
-# Wayland (data-control) and X11. Text only: no image support.
+# Wayland (data-control) and X11, the general pasteboard on macOS and the
+# Windows clipboard. Text only: no image support.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
+# MIT OR Apache-2.0: grapheme clusters, the characters of a text entry's
+# text run for assistive technology (MUI-057), as manyui-raster uses them.
+unicode-segmentation = "1.12"
+
+# Pen input is Wayland's only (MUI-060 PF-10): none of these is built
+# for macOS or Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
 # MIT: pen input from the compositor's tablet protocol (tablet-v2, MUI-055),
 # which winit does not handle, bound on winit's own Wayland connection
 # through libwayland ("system", loaded with dlopen as winit does).
@@ -45,9 +57,6 @@ rustix = { version = "1.1.7", default-features = false, features = ["std", "even
 # MIT OR Apache-2.0 OR Zlib: winit's display and window handles, to find
 # its wl_display and wl_surface.
 raw-window-handle = "0.6.2"
-# MIT OR Apache-2.0: grapheme clusters, the characters of a text entry's
-# text run for assistive technology (MUI-057), as manyui-raster uses them.
-unicode-segmentation = "1.12"
 
 [dev-dependencies]
 # MIT OR Apache-2.0: AccessKit's consumer, which its AT-SPI adapter reads,

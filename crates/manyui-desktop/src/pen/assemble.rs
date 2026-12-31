@@ -25,11 +25,8 @@ use std::collections::BTreeMap;
 use super::event::{PenEvent, PenPosition, TabletId, ToolId};
 use super::locate::Locate;
 use super::raw::{RawPen, ToolEvent};
+use super::MAX_PENDING;
 use crate::pointer::Pointer;
-
-/// Most events of one tool held before its frame; more are dropped, so
-/// that a frame that never ends cannot grow without bound.
-pub const MAX_PENDING: usize = 1024;
 
 /// The largest pressure and distance the protocol reports.
 const AXIS_MAX: f64 = 65_535.0;

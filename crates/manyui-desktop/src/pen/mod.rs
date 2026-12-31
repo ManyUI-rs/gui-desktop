@@ -9,6 +9,12 @@
 //! own surfaces, so a second connection would never get any. On X11, or
 //! on a compositor without the protocol, there is no pen input.
 //!
+//! Pen input is Linux's only (MUI-060 PF-10): on macOS and Windows only
+//! the host's types ([`PenEvent`] and the types it holds) are built, so
+//! that a host's code is the same everywhere, and
+//! [`crate::Application::pen`] is never called. Drawing areas are drawn
+//! on every platform.
+//!
 //! The compositor's tablet events wake the window's event loop through a
 //! reader thread (`watch`): winit reads the socket but wakes only for its
 //! own events.
@@ -25,33 +31,46 @@
 //! pen taps buttons, choices, rows and tiles. A compositor no longer
 //! emulates the pointer for a tool once the client binds `tablet-v2`.
 
+#[cfg(target_os = "linux")]
 mod assemble;
 mod event;
+#[cfg(target_os = "linux")]
 mod locate;
+#[cfg(target_os = "linux")]
 mod raw;
+#[cfg(target_os = "linux")]
 mod watch;
+#[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-pub use assemble::MAX_PENDING;
+#[cfg(target_os = "linux")]
 pub(crate) use assemble::{Assembler, PenOutput};
 pub use event::{
     Capabilities, PenEvent, PenPosition, TabletId, TabletInfo, ToolId, ToolInfo, ToolKind,
 };
+#[cfg(target_os = "linux")]
 pub(crate) use locate::{Locate, Shown};
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use raw::ToolEvent;
+#[cfg(target_os = "linux")]
 pub(crate) use raw::{PenSource, RawPen};
 
+/// Most events of one tool held before its frame; more are dropped, so
+/// that a frame that never ends cannot grow without bound.
+pub const MAX_PENDING: usize = 1024;
+
 /// A window's pen input: where events come from and their state.
+#[cfg(target_os = "linux")]
 pub(crate) struct PenInput {
     source: Box<dyn PenSource>,
     assembler: Assembler,
     raw: Vec<RawPen>,
 }
 
+#[cfg(target_os = "linux")]
 impl PenInput {
     pub fn new(source: Box<dyn PenSource>) -> Self {
         Self {
