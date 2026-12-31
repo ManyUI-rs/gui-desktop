@@ -8,6 +8,11 @@
 //! X11, presented with `softbuffer`. The renderer is the same; only the
 //! platform changes (design `desktop-backend.md`).
 //!
+//! The crate also builds for macOS and Windows (MUI-060), which are not
+//! qualified: no test has run on either yet (PF-03). There, Primary is
+//! Cmd on macOS ([`Platform`]), Option types text, and there is no pen
+//! input (PF-10).
+//!
 //! # Drawn is not presented
 //!
 //! A [`Surface`] draws through a [`manyui_raster::ControllerGate`]. A frame
@@ -33,9 +38,10 @@
 //! the host owns the value, and the window never echoes a key. While an
 //! entry has the focus ([`Surface::focused_entry`]), the text a key types
 //! from the keyboard layout (any script, dead keys and compose included,
-//! [`decode_text`]), an input method's committed text
-//! ([`Surface::commit`]), Backspace, Delete, Left, Right, Home, End,
-//! Control+V (a paste of the clipboard's text) and a press in the box give
+//! with AltGr or Option, [`decode_text`]), an input method's committed
+//! text ([`Surface::commit`]), Backspace, Delete, Left, Right, Home, End,
+//! Control+V (Cmd+V on macOS: a paste of the clipboard's text) and a
+//! press in the box give
 //! [`Input::Entry`], a relative edit checked against the document shown.
 //! The application applies it to its own value and answers every edit
 //! with one new revision of the screen; Enter typed while edits are

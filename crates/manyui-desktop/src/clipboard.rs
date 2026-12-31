@@ -10,9 +10,10 @@
 //! ([`is_public_text`], `manyui-core`'s, every front end's rule): what
 //! lands in the clipboard is what the person read. The window's clipboard is
 //! [`SystemClipboard`] (feature `clipboard`, on by default): Wayland's
-//! data-control protocol where the compositor offers it, else X11.
+//! data-control protocol where the compositor offers it, else X11; the
+//! general pasteboard on macOS; the Windows clipboard.
 //!
-//! Control+V in a focused text entry reads the clipboard's text
+//! Control+V (Cmd+V on macOS) in a focused text entry reads the clipboard's text
 //! ([`Clipboard::text`]) and pastes it as one insert (MUI-048 §4); it is
 //! read on that key only, and only for a text entry, whose value is
 //! public: never for a masked field, which takes no key (MUI-047), nor a

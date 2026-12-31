@@ -22,8 +22,8 @@
 //!
 //! Text entries (MUI-048 §5): the text a key types comes from the keyboard
 //! layout, which xkb gives `winit` on Wayland and X11 (`KeyEvent::text`,
-//! dead keys and compose already committed), and AppKit on macOS, and an
-//! input method's
+//! dead keys and compose already committed), and AppKit on macOS, Option
+//! included (MUI-060 PF-06), and an input method's
 //! committed text from `Ime::Commit`. An input method is allowed only
 //! while an entry has the focus (`Window::set_ime_allowed`), its purpose
 //! normal (an entry is never a secret), and its candidates are put by the
@@ -655,9 +655,9 @@ impl<A: Application> ApplicationHandler<UserEvent> for Handler<A> {
                     platform,
                 );
                 let input = self.surface.key(KeyEvent {
-                    key: decode(&event.logical_key, self.modifiers),
+                    key: decode(&event.logical_key, self.modifiers, platform),
                     command,
-                    text: decode_text(event.text.as_deref(), self.modifiers),
+                    text: decode_text(event.text.as_deref(), self.modifiers, platform),
                     pressed: event.state == ElementState::Pressed,
                     repeat: event.repeat,
                     synthetic: is_synthetic,

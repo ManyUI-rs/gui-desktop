@@ -8,16 +8,18 @@
 //!
 //! The same keys as the text console and KMS: the arrows, Page Up and
 //! Down, Home and End move or scroll; Enter activates; Tab and Shift+Tab
-//! move between zones; Escape cancels; Control+C or Control+Q interrupts.
+//! move between zones; Escape cancels; Control+C or Control+Q interrupts,
+//! on macOS too, where Cmd+Q is the system's Quit.
 //! On a screen with layout regions (MUI-070), F6 and Shift+F6 move to the
 //! next and previous region, never on auto-repeat (LR-22); Control+F6 is
 //! left to the platform (LR-24).
-//! Backspace, Delete, Left, Right, Control+V and letters are the
-//! application's: the graphical controller does not take them
-//! ([`Key::raster`] is `None`).
+//! Backspace, Delete, Left, Right, Control+V (Cmd+V on macOS, MUI-060
+//! PF-05) and letters are the application's: the graphical controller
+//! does not take them ([`Key::raster`] is `None`).
 //!
 //! While a text entry has the focus (MUI-048 §4), the text a key types,
-//! from the keyboard layout ([`decode_text`], any script), is an insert,
+//! from the keyboard layout ([`decode_text`], any script, with AltGr or,
+//! on macOS, Option: text, never a shortcut, MUI-060 PF-06), is an insert,
 //! and Backspace, Delete, Left, Right, Home, End and Control+V are edits
 //! of that entry (see [`crate::Surface::key`]); Enter, Escape, Tab and the
 //! other keys keep their meaning. Outside an entry nothing changes: the
@@ -77,8 +79,9 @@ pub enum Key {
     Back,
     /// Delete: the application's; in a text entry, delete forward.
     Delete,
-    /// Control+V: the application's; in a text entry, paste the
-    /// clipboard's text (MUI-048 §4).
+    /// Control+V, Cmd+V on macOS (Primary+V, MUI-060 PF-05): the
+    /// application's; in a text entry, paste the clipboard's text
+    /// (MUI-048 §4).
     Paste,
     /// Escape: leave the screen.
     Cancel,
@@ -87,7 +90,7 @@ pub enum Key {
     NextRegion,
     /// Shift+F6: the previous layout region.
     PreviousRegion,
-    /// Control+C or Control+Q: leave the program.
+    /// Control+C or Control+Q, on macOS too: leave the program.
     Interrupt,
     /// An ASCII letter typed without Control, Alt or Super, in the case
     /// typed (`s` and `S` differ, as for sorting a table). The
@@ -140,22 +143,31 @@ impl Key {
     }
 }
 
-/// Decode a pressed key with the modifiers held; `None` for keys that mean
-/// nothing on a screen (function keys but F6, dead keys, digits,
-/// punctuation, space, any key with Alt or Super, any key with Control but
-/// C, Q and V, Control+F6 included). What a key types in a text entry is
-/// [`decode_text`]'s.
+/// Decode a pressed key with the modifiers held, on `platform`; `None`
+/// for keys that mean nothing on a screen (function keys but F6, dead
+/// keys, digits, punctuation, space, any key with Alt (Option), any key
+/// with Control but C and Q, Control+F6 included). Paste is Primary+V
+/// (MUI-060 PF-05): Control+V on a PC, where Super never means anything,
+/// and Cmd+V on macOS, where Control+V and Cmd with any other key mean
+/// nothing. What a key types in a text entry is [`decode_text`]'s.
 #[must_use]
-pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
-    if modifiers.super_key() || modifiers.alt_key() {
+pub fn decode(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> Option<Key> {
+    let (control, command) = (modifiers.control_key(), modifiers.super_key());
+    // Super on a PC, Control with Cmd on macOS: no key of a screen.
+    let foreign = match platform {
+        Platform::Pc => command,
+        Platform::Mac => control && command,
+    };
+    if modifiers.alt_key() || foreign {
         return None;
     }
-    if modifiers.control_key() {
-        return match key {
-            WinitKey::Character(text) if matches!(text.as_str(), "c" | "C" | "q" | "Q") => {
-                Some(Key::Interrupt)
-            }
-            WinitKey::Character(text) if matches!(text.as_str(), "v" | "V") => Some(Key::Paste),
+    if control || command {
+        let WinitKey::Character(text) = key else {
+            return None;
+        };
+        return match text.as_str() {
+            "c" | "C" | "q" | "Q" if control => Some(Key::Interrupt),
+            "v" | "V" if platform.primary(modifiers) => Some(Key::Paste),
             _ => None,
         };
     }
@@ -190,16 +202,27 @@ pub fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
     }
 }
 
-/// The text a pressed key types, from the keyboard layout (`winit`'s
-/// `KeyEvent::text`, which xkb gives on Wayland and X11): any script,
-/// dead keys and compose already committed. `None` with Control, Alt or
-/// Super held (a shortcut types nothing; AltGr is none of them), and for
-/// text holding a control character: Enter, Tab, Backspace, Delete and
-/// Escape type controls, and are keys ([`decode`]). Only a focused text
-/// entry takes it (MUI-048 §4).
+/// The text a pressed key types on `platform`, from the keyboard layout
+/// (`winit`'s `KeyEvent::text`, which xkb gives on Wayland and X11, and
+/// AppKit on macOS): any script, dead keys and compose already committed.
+/// `None` with a modifier of shortcuts held, since a shortcut types
+/// nothing: Control, Alt or Super on a PC (AltGr is none of them);
+/// Control or Cmd on macOS, where Option types text and is never a
+/// shortcut (MUI-060 PF-06: Option+E, Option+2 type what the layout
+/// gives). `None` also for text holding a control character: Enter, Tab,
+/// Backspace, Delete and Escape type controls, and are keys
+/// ([`decode`]). Only a focused text entry takes it (MUI-048 §4).
 #[must_use]
-pub fn decode_text(text: Option<&str>, modifiers: ModifiersState) -> Option<String> {
-    if modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+pub fn decode_text(
+    text: Option<&str>,
+    modifiers: ModifiersState,
+    platform: Platform,
+) -> Option<String> {
+    let alt = match platform {
+        Platform::Pc => modifiers.alt_key(),
+        Platform::Mac => false,
+    };
+    if modifiers.control_key() || modifiers.super_key() || alt {
         return None;
     }
     text.filter(|text| is_typed(text)).map(str::to_owned)
@@ -350,6 +373,17 @@ impl KeyFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::decode`] on a PC (Linux, Windows), whatever the platform
+    /// the tests run on.
+    fn decode(key: &WinitKey, modifiers: ModifiersState) -> Option<Key> {
+        super::decode(key, modifiers, Platform::Pc)
+    }
+
+    /// [`super::decode_text`] on a PC.
+    fn decode_text(text: Option<&str>, modifiers: ModifiersState) -> Option<String> {
+        super::decode_text(text, modifiers, Platform::Pc)
+    }
 
     fn named(key: NamedKey) -> WinitKey {
         WinitKey::Named(key)
@@ -555,6 +589,64 @@ mod tests {
             assert_eq!(decode_text(Some(written), NONE), None, "{written:?}");
         }
         assert_eq!(decode_text(None, NONE), None);
+    }
+
+    #[test]
+    fn on_macos_option_types_text_and_cmd_or_control_types_nothing() {
+        const OPTION: ModifiersState = ModifiersState::ALT;
+        let mac = |text, modifiers| super::decode_text(Some(text), modifiers, Platform::Mac);
+        // Option, with or without Shift, types what the layout gives
+        // (MUI-060 PF-06): never a shortcut, and no key of the screen.
+        for written in ["å", "™", "@", "{", "Å"] {
+            assert_eq!(
+                mac(written, OPTION),
+                Some(written.to_owned()),
+                "{written:?}"
+            );
+            let shifted = OPTION | ModifiersState::SHIFT;
+            assert_eq!(mac(written, shifted), Some(written.to_owned()));
+            let key = super::decode(&text(written), OPTION, Platform::Mac);
+            assert_eq!(key, None, "{written:?}");
+        }
+        assert_eq!(mac("a", ModifiersState::empty()), Some("a".to_owned()));
+        // Cmd and Control are shortcuts' and type nothing.
+        for modifiers in [ModifiersState::SUPER, ModifiersState::CONTROL] {
+            assert_eq!(mac("a", modifiers), None, "{modifiers:?}");
+            assert_eq!(mac("å", modifiers | OPTION), None, "{modifiers:?}");
+        }
+        // On a PC, Alt is a shortcut's (AltGr is not Alt).
+        assert_eq!(decode_text(Some("å"), OPTION), None);
+    }
+
+    #[test]
+    fn on_macos_cmd_v_pastes_and_control_c_and_q_interrupt() {
+        let mac = |key: &str, modifiers| super::decode(&text(key), modifiers, Platform::Mac);
+        const CMD: ModifiersState = ModifiersState::SUPER;
+        const CTRL: ModifiersState = ModifiersState::CONTROL;
+        // Paste is Primary+V (MUI-060 PF-05).
+        for letter in ["v", "V"] {
+            assert_eq!(mac(letter, CMD), Some(Key::Paste));
+            assert_eq!(mac(letter, CMD | ModifiersState::SHIFT), Some(Key::Paste));
+            assert_eq!(mac(letter, CTRL), None);
+        }
+        // The console's Interrupt keys stay Control's; Cmd+Q is the
+        // system's Quit, Cmd+C the platform's Copy (MUI-068 SC-05).
+        for letter in ["c", "C", "q", "Q"] {
+            assert_eq!(mac(letter, CTRL), Some(Key::Interrupt));
+            assert_eq!(mac(letter, CMD), None);
+        }
+        assert_eq!(mac("s", CMD), None);
+        assert_eq!(mac("v", CMD | CTRL), None);
+        assert_eq!(mac("v", CMD | ModifiersState::ALT), None);
+        let enter = super::decode(&named(NamedKey::Enter), CMD, Platform::Mac);
+        assert_eq!(enter, None);
+        // Without a modifier, keys mean what they mean on a PC.
+        let none = ModifiersState::empty();
+        assert_eq!(mac("v", none), Some(Key::Letter('v')));
+        let down = super::decode(&named(NamedKey::ArrowDown), none, Platform::Mac);
+        assert_eq!(down, Some(Key::Down));
+        // On a PC, Cmd is Super, which never means anything.
+        assert_eq!(decode(&text("v"), CMD), None);
     }
 
     fn typed(text: &str) -> KeyEvent {

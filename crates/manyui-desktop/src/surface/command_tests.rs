@@ -66,9 +66,9 @@ fn pressed_on(key: &WinitKey, modifiers: ModifiersState, platform: Platform) -> 
         _ => None,
     };
     KeyEvent {
-        key: decode(key, modifiers),
+        key: decode(key, modifiers, platform),
         command: decode_command(key, NOWHERE, modifiers, platform),
-        text: decode_text(text, modifiers),
+        text: decode_text(text, modifiers, platform),
         pressed: true,
         repeat: false,
         synthetic: false,

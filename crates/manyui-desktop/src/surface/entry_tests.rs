@@ -13,7 +13,7 @@ use std::rc::Rc;
 use super::tests::{choice, document, frame, key, Memory};
 use super::*;
 use manyui_core::CaretMove;
-use winit::keyboard::{Key as WinitKey, ModifiersState};
+use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, PhysicalKey};
 
 use crate::clipboard::{Clipboard, ClipboardFailed};
 
@@ -49,9 +49,9 @@ fn shown(document: Document) -> (Surface, Memory) {
 fn typed(text: &str) -> KeyEvent {
     let none = ModifiersState::empty();
     KeyEvent {
-        key: crate::keys::decode(&WinitKey::Character(text.into()), none),
+        key: crate::keys::decode(&WinitKey::Character(text.into()), none, Platform::Pc),
         command: None,
-        text: crate::keys::decode_text(Some(text), none),
+        text: crate::keys::decode_text(Some(text), none, Platform::Pc),
         pressed: true,
         repeat: false,
         synthetic: false,
@@ -224,6 +224,45 @@ fn control_v_pastes_the_clipboard_into_the_focused_entry_only() {
     assert_eq!(copying.key(key(Key::Paste)), Input::Ignored);
     copying.set_clipboard(Some(Box::new(Copying)));
     assert_eq!(copying.key(key(Key::Paste)), Input::Ignored);
+}
+
+/// A key that typed `text` with `modifiers` on macOS, `unmodified` without
+/// them, as the window decodes it there.
+fn typed_on_mac(text: &str, unmodified: &str, modifiers: ModifiersState) -> KeyEvent {
+    let key = WinitKey::Character(text.into());
+    let without = WinitKey::Character(unmodified.into());
+    let nowhere = PhysicalKey::Code(KeyCode::Space);
+    KeyEvent {
+        key: crate::keys::decode(&key, modifiers, Platform::Mac),
+        command: crate::keys::decode_command(&without, nowhere, modifiers, Platform::Mac),
+        text: crate::keys::decode_text(Some(text), modifiers, Platform::Mac),
+        pressed: true,
+        repeat: false,
+        synthetic: false,
+    }
+}
+
+#[test]
+fn on_macos_option_types_into_the_entry_and_cmd_v_pastes() {
+    let (mut surface, mut target) = shown(form(1, "ab"));
+    surface.set_platform(Platform::Mac);
+    frame(&mut surface, &mut target);
+    let clipboard = Holding::new("node");
+    surface.set_clipboard(Some(Box::new(clipboard.clone())));
+    let option = ModifiersState::ALT;
+    // Option types what the layout gives, never a shortcut (MUI-060
+    // PF-06).
+    for (text, unmodified) in [("å", "a"), ("™", "2"), ("Å", "a")] {
+        let input = surface.key(typed_on_mac(text, unmodified, option));
+        assert_eq!(input, edit("host", 1, insert(text)), "{text:?}");
+    }
+    // Cmd+V pastes (PF-05); Control+V is nothing there.
+    let cmd_v = typed_on_mac("v", "v", ModifiersState::SUPER);
+    assert_eq!(surface.key(cmd_v), edit("host", 1, insert("node")));
+    assert_eq!(clipboard.reads.get(), 1);
+    let control_v = typed_on_mac("v", "v", ModifiersState::CONTROL);
+    assert_eq!(surface.key(control_v), Input::Ignored);
+    assert_eq!(clipboard.reads.get(), 1);
 }
 
 /// A clipboard that only copies: it gives no text.
