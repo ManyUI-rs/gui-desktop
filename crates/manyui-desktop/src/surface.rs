@@ -597,7 +597,15 @@ impl Surface {
     /// that enabled choice, even on a document with an initial focus
     /// (IF-13). `None` focuses no choice on a document without the mark;
     /// on another screen marked with an initial focus, it is no choice
-    /// from the host, and the screen starts on the mark (IF-14).
+    /// from the host, and the screen starts on the mark (IF-14). On a new
+    /// revision of the screen already shown, `None` still clears the
+    /// focused choice, whether the document is marked or not: the mark
+    /// applies to a new screen only (IF-12), so a revision of a question
+    /// marked on Back, given `None`, leaves no choice focused, AccessKit's
+    /// focus on the window, Enter acting on nothing and Down going to the
+    /// first choice. A host that keeps the person's choice across
+    /// revisions calls [`Self::show`], or gives its focused choice, never
+    /// `None` every time.
     ///
     /// On the screen already shown, a focus on another choice than the one
     /// before is taken as one the person did not move to
@@ -626,7 +634,9 @@ impl Surface {
     /// on once a frame shows it; [`FocusCause::Revision`] for anything
     /// else, such as a new revision that made the selected choice
     /// unavailable, which Enter or OK first only shows (KG-08d). On another
-    /// screen nothing moved, and the cause changes nothing.
+    /// screen nothing moved, and the cause changes nothing. `None` is as
+    /// in [`Self::show_focused`]: on a revision of the screen shown, it
+    /// clears the focused choice, marked or not.
     ///
     /// # Errors
     ///

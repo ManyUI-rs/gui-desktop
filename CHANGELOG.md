@@ -191,7 +191,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Surface::show_focused` and `show_focused_by` with `None` on another
   screen marked so is no choice from the host, and the screen starts on
   the mark (IF-14); `Some(id)` still wins (IF-13); without the mark,
-  `None` focuses no choice, as before. A mark on a tree, table or entry
+  `None` focuses no choice, as before. On a new revision of the screen
+  already shown, `None` still clears the focused choice, marked or not,
+  as the mark applies to a new screen only (IF-12): a question marked on
+  Back, then its revision 2 given `None`, has no choice focused,
+  AccessKit's focus on the window, Enter acting on nothing and Down
+  going to Erase, its first choice. Safe, since Enter never selects
+  Erase, but a host that keeps the person's choice calls `show`, or
+  gives its focused choice, rather than `show_focused(doc, None)` every
+  time; the documentation of both says so (Installer's review). A mark on a tree, table or entry
   leaves the list without a cursor, so that Enter in a marked entry never
   selects the first choice, unless the screen is marked OK, where the
   first enabled choice stays the cursor for Enter in the field (MUI-052,
@@ -204,16 +212,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window's and the screen's names. Whether Orca says that focus from the
   first tree update or needs the focus in a second one (the
   specification's open question 8) is left to the Orca run (IF-29).
-  On a marked empty tree or table (IF-06), `manyui-raster`'s tree has no
-  node for a collection focused without a row, so AccessKit's focus is
-  the window's, as on an empty table reached by Tab: raster's to fix.
+  On a marked empty tree or table (IF-06), `manyui-raster`'s tree has the
+  collection's `widget:<id>` node, but does not give it the focus when
+  the collection has the focus and no row, so AccessKit's focus is the
+  window's, as on an empty table reached by Tab. The fix is raster's, and
+  small: with a collection focused and no row, the focus on its
+  `widget:<id>` node.
   Tests: a marked table on its `focused` row, Enter acting on the row; a
   marked entry, Enter in it selecting nothing; Installer's question whose
   first choice is Erase, marked on Back, started by `show`,
   `show_focused` with `None`, and both from another screen, AccessKit's
   focus on Back, never Erase, the host's `Some("erase")` still winning; a
-  marked empty table, Enter acting on nothing; a document without the
-  mark unchanged; FileManager's browser (IF-32), the places marked after a
+  marked empty table, Enter acting on nothing; Installer's probe, a
+  revision of the question given `None`, no choice focused, and `show`
+  keeping Back; a form marked OK, marked on its entry, AccessKit's focus
+  on the entry, the cursor on Next and Enter selecting it; a document
+  without the mark unchanged; FileManager's browser (IF-32), the places marked after a
   question, at 800 × 600 one at a time (the places drawn, `Main` in the
   region bar, F6 to `Main`'s first row) and side by side at 1280 × 800.
 - `manyui-raster` pinned at `main` `f513e2e`, the merge of

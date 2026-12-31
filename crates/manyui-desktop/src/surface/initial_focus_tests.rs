@@ -379,9 +379,11 @@ fn back_from_a_question_accesskit_is_on_the_places_side_by_side() {
 }
 
 /// IF-06: a marked empty table takes the focus with no row, and Enter
-/// acts on nothing. `manyui-raster`'s tree has no node for a tree or
-/// table focused without a row, so AccessKit's focus is the window's, as
-/// on an empty table reached by Tab; never a choice's, never Erase's.
+/// acts on nothing. `manyui-raster`'s tree has the table's `widget:parts`
+/// node, but does not give it the focus when the table has the focus and
+/// no row, so AccessKit's focus is the window's, as on an empty table
+/// reached by Tab; never a choice's, never Erase's. Raster's fix, putting
+/// the focus on `widget:parts`, changes the first assertion only.
 #[test]
 fn a_marked_empty_table_gives_accesskit_no_choice() {
     let doc = document(
@@ -406,4 +408,76 @@ fn a_marked_empty_table_gives_accesskit_no_choice() {
     let enter = surface.key(key(Key::Activate));
     assert!(matches!(enter, Input::Ignored | Input::Redraw), "{enter:?}");
     assert_eq!(surface.focused_choice(), None);
+}
+
+/// IF-12, Installer's probe: the mark applies to a new screen only. On a
+/// revision of the screen shown, `None` still clears the focused choice,
+/// marked or not: no choice focused, AccessKit's focus on the window,
+/// Enter acting on nothing, Down going to Erase as the person's move.
+/// `show` keeps the person's choice.
+#[test]
+fn on_a_revision_none_clears_the_choice_even_marked() {
+    let marked = |revision| {
+        question()
+            .with_revision(revision)
+            .with_initial_focus("back")
+            .unwrap()
+    };
+    let (mut surface, mut target) = window(800, 600);
+    surface.show(marked(1)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.focused_choice(), Some("back"));
+    surface.show_focused(marked(2), None).unwrap();
+    assert_eq!(surface.focused_choice(), None);
+    frame(&mut surface, &mut target);
+    let update = publish(&surface, &mut AccessBridge::new("Erase"));
+    assert_focus_on(&surface, &update, "window");
+    let enter = surface.key(key(Key::Activate));
+    assert!(!matches!(enter, Input::Select(_)), "{enter:?}");
+    assert_eq!(surface.focused_choice(), None);
+    assert_eq!(surface.key(key(Key::Down)), Input::Redraw);
+    assert_eq!(surface.focused_choice(), Some("erase"));
+
+    // `show` keeps the choice across a revision.
+    let (mut surface, mut target) = window(800, 600);
+    surface.show(marked(1)).unwrap();
+    frame(&mut surface, &mut target);
+    surface.show(marked(2)).unwrap();
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.focused_choice(), Some("back"));
+    let update = publish(&surface, &mut AccessBridge::new("Erase"));
+    assert_focus_on(&surface, &update, "choice:back");
+}
+
+/// The common case: a form marked OK, the mark on its entry, through
+/// `show_focused` with `None`. AccessKit's focus is on the entry, the
+/// list's cursor stays on Next, its first enabled choice (MUI-052,
+/// `text-entry.md` "Enter in a field").
+#[test]
+fn a_form_marked_ok_marked_on_its_entry_keeps_next_as_the_cursor() {
+    let doc = document(
+        "form",
+        vec![entry("name", "Name"), choice("next"), choice("back")],
+    )
+    .with_revision(1)
+    .with_ok()
+    .with_initial_focus("name")
+    .unwrap();
+    let (mut surface, mut target) = window(800, 600);
+    surface.show_focused(doc, None).unwrap();
+    frame(&mut surface, &mut target);
+    let update = publish(&surface, &mut AccessBridge::new("Form"));
+    assert_focus_on(&surface, &update, "widget:name");
+    assert_eq!(surface.focused_entry(), Some("name"));
+    assert_eq!(surface.focused_choice(), Some("next"));
+
+    // Enter in the field, as today; the work on Enter in an entry may
+    // change this outcome, and only this one.
+    assert_eq!(
+        surface.key(key(Key::Activate)),
+        Input::Select(Select {
+            screen_id: "form".into(),
+            choice_id: "next".into(),
+        })
+    );
 }
