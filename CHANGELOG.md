@@ -171,6 +171,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking for hosts:** Enter in a text entry answers only a screen
+  marked `with_ok()` (MUI-052). `manyui-raster` pinned at `main`
+  `bf85efb`, and `manyui-core` and `manyui-gate` (and raster's
+  `manyui-cli`) at `manyui-rs` `main` `4cedf12`, both merging
+  `enter-needs-ok` (one `manyui-core` and one `manyui-raster` per build;
+  `Cargo.lock` changes only in the pinned revisions). Enter in a field
+  and OK are one act: on a screen marked OK they answer with its first
+  choice when it is enabled and not an action, or with a choice the
+  person put the cursor on, never a later choice by default; on a screen
+  without `with_ok()` Enter in a field selects nothing, where it used to
+  select the list's cursor, its first enabled choice. A host with a text
+  entry and choices marks OK where its first choice is the answer, never
+  on a delete, power or drain screen. A focus move by the person now
+  drops an Enter held behind an edit (MUI-048). The code builds
+  unchanged. Tests: the form marked OK and marked on its entry still
+  selects Next from Enter in the field, now as the rule; a new
+  `enter_in_a_field_selects_nothing_on_a_screen_not_marked_ok` (an entry,
+  then Erase and Back, without `with_ok()`) selects nothing, twice, where
+  it selected Erase at `3a34943`. The README's keys say so.
 - `manyui-raster` pinned at `main` `776117a`, and `manyui-core` and
   `manyui-gate` (and raster's `manyui-cli`) at `manyui-rs` `main`
   `3a34943`, the revision raster uses (one `manyui-core` and one

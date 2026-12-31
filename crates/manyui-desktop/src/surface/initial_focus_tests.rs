@@ -451,8 +451,9 @@ fn on_a_revision_none_clears_the_choice_even_marked() {
 
 /// The common case: a form marked OK, the mark on its entry, through
 /// `show_focused` with `None`. AccessKit's focus is on the entry, the
-/// list's cursor stays on Next, its first enabled choice (MUI-052,
-/// `text-entry.md` "Enter in a field").
+/// list's cursor stays on Next, its first enabled choice, and Enter in the
+/// field answers with Next, the screen's first choice, as OK would
+/// (MUI-052, `text-entry.md` "Enter in a field").
 #[test]
 fn a_form_marked_ok_marked_on_its_entry_keeps_next_as_the_cursor() {
     let doc = document(
@@ -471,8 +472,8 @@ fn a_form_marked_ok_marked_on_its_entry_keeps_next_as_the_cursor() {
     assert_eq!(surface.focused_entry(), Some("name"));
     assert_eq!(surface.focused_choice(), Some("next"));
 
-    // Enter in the field, as today; the work on Enter in an entry may
-    // change this outcome, and only this one.
+    // Enter in the field: the screen is marked OK and its first choice,
+    // Next, is enabled and not an action, so Enter answers with it.
     assert_eq!(
         surface.key(key(Key::Activate)),
         Input::Select(Select {

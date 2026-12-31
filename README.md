@@ -166,8 +166,11 @@ In a focused text entry (MUI-048), typed text in any script, an input
 method's commit and Control+V (the clipboard's text) are inserts, and
 Backspace, Delete, Left, Right, Home and End are edits, all sent to the
 renderer, whose answer comes back as `Input::Entry` for the application
-to check and apply; Enter, Escape, Tab, Shift+Tab, Up, Down, Page Up and
-Down and the interrupt keep their meaning. The input method is allowed
+to check and apply; Escape, Tab, Shift+Tab, Up, Down, Page Up and Down and
+the interrupt keep their meaning. Enter in a field answers only a screen
+marked `with_ok()`, as OK does: with its first choice when it is enabled
+and not an action, or a choice the person put the cursor on; elsewhere it
+selects nothing (MUI-052). The input method is allowed
 only while a text entry is focused, and a masked field takes no key, no
 paste and no input method. The composition is not drawn yet.
 
