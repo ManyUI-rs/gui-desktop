@@ -54,7 +54,9 @@
 //!
 //! # Show, then act (KG-01, KG-08a..d)
 //!
-//! A new screen opens at the top, whatever has the focus. Enter and OK act
+//! A new screen opens at the top, whatever has the focus, and starts on
+//! the document's initial focus when it names one (MUI-075,
+//! [`manyui_core::Document::with_initial_focus`]). Enter and OK act
 //! on the list's cursor only once the person has seen it: a first press
 //! on a cursor the frame on screen did not draw whole in view only scrolls
 //! it into view, and a first press on a cursor a new revision moved by
