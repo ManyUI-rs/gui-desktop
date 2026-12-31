@@ -379,6 +379,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `zbus` 5.19.2 and `zvariant` 5.15.2 in `Cargo.lock` (were 5.19.1 and
+  5.15.1), through `accesskit_unix` and `atspi`, for RUSTSEC-2026-0740 (one
+  D-Bus message can cut a program off the bus or use up its memory) and
+  RUSTSEC-2026-0741 (untrusted data can use up memory or panic).
 - `zbus` 5.19.1 in `Cargo.lock` (was 5.19.0), through `accesskit_unix`
   and `atspi`, for RUSTSEC-2026-0724: a D-Bus message with an unknown
   header field could stop the AT-SPI connection reading. The lock alone
@@ -504,6 +508,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A wheel notch no longer loses the `need` one of its lines gives (MUI-026,
+  MUI-027; reported by FileManager). `Surface::scroll` kept only the last
+  line's input, so a `need` from the first or second of a notch's lines was
+  overwritten by the next line's redraw, and the wheel stayed at the edge
+  of the rows held. The batch now stops at the first input the host must
+  act on.
 - A pen can click again outside drawing areas (MUI-055; reported by the
   owner, through Sketcher, on KWin/Wayland with a Wacom One). Once the
   window binds `tablet-v2`, the compositor delivers the tool through it
