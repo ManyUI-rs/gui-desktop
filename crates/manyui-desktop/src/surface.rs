@@ -561,9 +561,15 @@ impl Surface {
     }
 
     /// Show `document`, a public screen: drawn at the next
-    /// [`Self::draw`]. A new screen starts with the first enabled choice
-    /// focused and opens at the top, its focus scrolled into view only once
-    /// a key moves it or acts on it (KG-01); a new revision of the same
+    /// [`Self::draw`]. A new screen starts on the document's initial focus
+    /// when it names one ([`Document::with_initial_focus`], MUI-075), else
+    /// with the first enabled choice focused, and opens at the top, its
+    /// focus scrolled into view only once a key moves it or acts on it
+    /// (KG-01). The tree of its first frame has its focus on that zone's
+    /// node, the focused row within a tree or table, which the window
+    /// gives AccessKit as its focus, with no live region (IF-27); nothing
+    /// acts on arrival (IF-19). The mark applies to a new screen only: a
+    /// new revision of the same
     /// screen keeps the focus by ID. When a revision makes the focused
     /// choice unavailable or removes it, the focus goes to the first
     /// enabled choice, which the person never chose: the first Enter or OK
@@ -588,7 +594,10 @@ impl Surface {
     }
 
     /// [`Self::show`] with the host's focused choice: `Some(id)` focuses
-    /// that enabled choice, `None` no choice.
+    /// that enabled choice, even on a document with an initial focus
+    /// (IF-13). `None` focuses no choice on a document without the mark;
+    /// on another screen marked with an initial focus, it is no choice
+    /// from the host, and the screen starts on the mark (IF-14).
     ///
     /// On the screen already shown, a focus on another choice than the one
     /// before is taken as one the person did not move to
@@ -1648,6 +1657,8 @@ mod collection_tests;
 mod command_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod initial_focus_tests;
 #[cfg(test)]
 mod region_tests;
 #[cfg(test)]
