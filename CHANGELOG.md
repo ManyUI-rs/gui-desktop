@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- macOS and Windows builds (MUI-060), not qualified: the crate builds
+  for them with the same `winit`, `softbuffer` and AccessKit crates
+  (PF-01), checked from Linux with `cargo check` and `cargo clippy`
+  only; no test has run on either yet, and the README says so (PF-03),
+  with the command that opens an example on a Mac. Pen input stays
+  Linux's only (PF-10): the Wayland glue (`pen::wayland`, its reader
+  thread) and its crates (`wayland-client`, `wayland-backend`,
+  `wayland-protocols`, `rustix`, `raw-window-handle`) are built for
+  Linux only; the host's pen types and `Application::pen` stay on every
+  platform, so that a host's code is the same everywhere, and
+  `Application::pen` is never called on macOS or Windows.
+- The licence check covers the macOS and Windows graphs (MUI-060
+  PF-02): `deny.toml` names their targets beside Linux's in `[graph]
+  targets`, and a test checks that it does.
 - Layout regions (MUI-070 step 4). `manyui-raster` arranges a document
   with regions under the desktop's rule (`SideBySide::Expanded`, set on
   every canvas): side by side from 960 logical pixels, `Main` keeping
@@ -171,6 +185,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `decode` and `decode_text` take the `Platform`, as `decode_command`
+  does, and the window passes the surface's (MUI-060). On macOS, Option
+  types text in a text entry and is never a shortcut (PF-06: it typed
+  nothing, Alt being refused), and Cmd+V pastes there (PF-05, Primary+V:
+  it was Control+V); Control+C and Control+Q still interrupt, and Cmd+Q
+  is the system's Quit. A PC's keys do not change.
+- `pen::MAX_PENDING` is defined in `pen` itself, the same value.
 - `manyui-raster` pinned at `main` `f513e2e`, the merge of
   `focus-fixes` (MUI-026, MUI-027); `manyui-core` and `manyui-gate` stay
   at `manyui-rs` `e1687ec`, the revision raster uses (one `manyui-core`

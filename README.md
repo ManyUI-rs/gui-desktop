@@ -3,7 +3,8 @@
 `manyui-desktop`: the permissive desktop backend of ManyUI-rs (MUI-053).
 It draws public ManyUI documents with `manyui-raster`, the renderer of the
 KMS interface, in a `winit` window on Wayland and X11, presented with
-`softbuffer`. MIT.
+`softbuffer`. MIT. It also builds for macOS and Windows, which are not
+qualified yet (see Platforms).
 
 Design: `specification-gui-desktop/architecture/desktop-backend.md`.
 
@@ -34,6 +35,41 @@ tables and tiles, and assistive technology through AccessKit.
   shows its background and the application is told
   (`Application::draw_failed`), with the script and the offset, never the
   text.
+
+## Platforms
+
+- **Linux, Wayland and X11: qualified.** Every test below runs there.
+- **macOS and Windows: not qualified (MUI-060 PF-03).** The crate builds
+  for them with the same `winit`, `softbuffer` and AccessKit crates
+  (PF-01), but until its tests, headless goldens and window tests, have
+  passed on a machine of that platform, neither is supported.
+- What differs there: Primary is Cmd on macOS (shortcuts, Cmd+V in a
+  text entry, PF-05), Option types text and is never a shortcut (PF-06),
+  Ctrl+click is the secondary click, Control+C and Control+Q still
+  interrupt, and Cmd+Q is the application menu's Quit, which ends the
+  process without `run` returning. Assistive technology goes through
+  AccessKit's NSAccessibility and UI Automation adapters, which no screen
+  reader has checked yet (PF-09). On macOS, `softbuffer` gives a new
+  buffer on every present, so the whole canvas is copied each time.
+- Linux only (PF-10): the pen input of tablets (`tablet-v2`, MUI-055),
+  the KMS interface (`manyui-kms`). Drawing areas are drawn everywhere.
+- Xcode's command-line tools and the Windows SDK are build tools, never
+  in the dependency graph (PF-11).
+
+### On a Mac
+
+Prerequisites: Xcode's command-line tools (`xcode-select --install`) and
+Rust through rustup (<https://rustup.rs>, 1.85 or later). The pinned
+ManyUI-rs crates come from GitHub on the first build. Then, from the
+repository's root:
+
+```sh
+cargo run -p manyui-desktop --example regions
+```
+
+Any other example runs the same way (`demo`, `form`, `file_rows`,
+`instruments -- en`, `names -- ar`), and `cargo test` runs the headless
+tests (it needs `cargo-deny`: `cargo install cargo-deny`).
 
 ## Assistive technology
 
@@ -138,7 +174,8 @@ a table, and Backspace on tiles; elsewhere these are the application's
 screen shown after it (the application's keys, say), in place while the body
 scrolls. `Surface::copy_text` copies one line of public text (no control or
 bidirectional formatting character) to the system clipboard: `arboard`
-(MIT OR Apache-2.0), Wayland data-control or X11, behind the default
+(MIT OR Apache-2.0), Wayland data-control or X11 (the general pasteboard
+on macOS, the Windows clipboard), behind the default
 feature `clipboard`; `run` installs it, a host may set its own
 (`Surface::set_clipboard`).
 
@@ -156,14 +193,15 @@ only on the frame presented (MUI-022, MUI-052).
 
 Arrows, Page Up and Down, Home and End move or scroll; Enter activates; Tab
 and Shift+Tab move between trees, tables, tiles, the list and the buttons;
-Escape cancels; Control+C or Control+Q interrupts. Backspace, Left, Right
+Escape cancels; Control+C or Control+Q interrupts, on macOS too. Backspace, Left, Right
 and letters are returned to the application, except those a focused tree,
 table or tiles takes (above). Keys during input-method composition, keys
 the platform synthesises on focus, and auto-repeats of any key that is not
 a navigation key are ignored: a held Enter never activates the next screen.
 
 In a focused text entry (MUI-048), typed text in any script, an input
-method's commit and Control+V (the clipboard's text) are inserts, and
+method's commit and Control+V (Cmd+V on macOS: the clipboard's text) are
+inserts, and
 Backspace, Delete, Left, Right, Home and End are edits, all sent to the
 renderer, whose answer comes back as `Input::Entry` for the application
 to check and apply; Enter, Escape, Tab, Shift+Tab, Up, Down, Page Up and
@@ -189,7 +227,9 @@ entry edits and keys; the application acts on them.
 
 MIT. Every dependency is permissive: `cargo deny check licenses bans
 sources` runs in the tests (MUI-054) and refuses copyleft and unknown
-licences, `gui-slint` and Slint, and unknown git sources. `manyui-raster`
+licences, `gui-slint` and Slint, and unknown git sources, in the graph
+of every target `deny.toml` names: Linux, macOS and Windows (MUI-060
+PF-02). `manyui-raster`
 embeds Noto Sans, Noto Sans Arabic and Noto Sans Hebrew under the SIL
 Open Font License 1.1: ship every notice of `manyui_raster::FONT_NOTICES`
 (each family, its directory under `fonts/` and its `OFL.txt`) with any
@@ -204,6 +244,8 @@ cargo run --example instruments -- fr   # instrument pages, fr or en
 cargo run --example names -- he         # file names, ar or he
 cargo run --example form        # two text entries, checked on OK
 cargo run --example revision_focus  # a focus moved by a revision
+cargo run --example file_rows   # item commands and a row menu
+cargo run --example regions     # layout regions, splitters
 nix build -f nix tests.orca     # what Orca says for them (NixOS VMs)
 ```
 
