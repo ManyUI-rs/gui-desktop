@@ -19,8 +19,10 @@
 //! While a text entry has the focus (MUI-048 §4), the text a key types,
 //! from the keyboard layout ([`decode_text`], any script), is an insert,
 //! and Backspace, Delete, Left, Right, Home, End and Control+V are edits
-//! of that entry (see [`crate::Surface::key`]); Enter, Escape, Tab and the
-//! other keys keep their meaning. Outside an entry nothing changes: the
+//! of that entry (see [`crate::Surface::key`]). Enter there answers only a
+//! screen marked `with_ok()`, as OK does, and otherwise selects nothing
+//! (MUI-052); Escape, Tab and the other keys keep their meaning. Outside an
+//! entry nothing changes: the
 //! text a key types is not used, and its letters stay [`Key::Letter`].
 //!
 //! A key the person did not mean for the screen shown never acts: key

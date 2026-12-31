@@ -1107,8 +1107,9 @@ impl Surface {
     /// inserted, Backspace and Delete delete, Left, Right, Home and End
     /// move the caret by grapheme cluster, and Control+V pastes the
     /// clipboard's text: each gives [`Input::Entry`], and repeats while
-    /// held. A letter there is never [`Input::Key`]. Enter is the screen's
-    /// Enter, Escape is Back, Tab and Shift+Tab move the focus, and
+    /// held. A letter there is never [`Input::Key`]. Enter answers only a
+    /// screen marked `with_ok()`, as OK does, and otherwise selects nothing
+    /// (MUI-052); Escape is Back, Tab and Shift+Tab move the focus, and
     /// Control+C and Control+Q interrupt, as elsewhere.
     ///
     /// While a tree, table or tiles has the focus, it also takes the keys
