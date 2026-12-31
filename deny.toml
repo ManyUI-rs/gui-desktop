@@ -4,6 +4,20 @@
 # MUI-054: permissive licences only, checked with
 # `cargo deny check licenses bans sources`.
 
+# MUI-060 PF-02: the graph of each target the crate is built for, since
+# macOS (objc2 and its AppKit bindings) and Windows (windows-sys) bring
+# crates Linux does not. Each target's dependencies are those cargo
+# resolves for it; an unknown or copyleft licence on any of them fails.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+
 [advisories]
 yanked = "deny"
 
