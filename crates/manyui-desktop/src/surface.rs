@@ -1373,12 +1373,19 @@ impl Surface {
         self.scroll(keys)
     }
 
+    /// The keys of one wheel event, in order, until one gives the host
+    /// something to act on (a `need`, a select, a refusal): that input is
+    /// returned and the rest of the batch is dropped, since a later key
+    /// would overwrite it with a redraw and the raster, having asked
+    /// already, would not ask again. Otherwise a redraw if any key moved
+    /// the view.
     fn scroll(&mut self, keys: Vec<RasterKey>) -> Input {
         let mut result = Input::Ignored;
         for key in keys {
             match self.handle(key) {
-                Input::Refused(error) => return Input::Refused(error),
-                other => result = other,
+                Input::Ignored => {}
+                Input::Redraw => result = Input::Redraw,
+                other => return other,
             }
         }
         result

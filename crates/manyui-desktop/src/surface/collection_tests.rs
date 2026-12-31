@@ -465,6 +465,49 @@ fn files(count: u64, offset: u64, total: u64, revision: u64, focused: Option<&st
     .with_revision(revision)
 }
 
+/// MUI-026, MUI-027: one wheel notch is several lines (`WHEEL_LINES`).
+/// When one of them reaches the end of the rows held and gives a `need`,
+/// that `need` is what the notch returns, whichever line of the notch it
+/// was: a later line of the same notch ("asked already") must not
+/// overwrite it with a redraw, or the raster, waiting for its answer,
+/// never asks again and the wheel stays at the edge of the window.
+/// FileManager's case: notch after notch, with each `need` answered by
+/// the window it asked for, the wheel walks past several windows.
+#[test]
+fn wheel_notches_walk_past_several_windows() {
+    let total = 2000;
+    let (mut surface, mut target) = shown(files(64, 0, total, 1, None));
+    let mut revision = 1;
+    let mut answered = 0;
+    for _ in 0..600 {
+        if answered == 4 {
+            return;
+        }
+        let input = surface.wheel_steps(-1.0);
+        if let Input::Intent(intent) = &input {
+            let ItemAction::Need { first, count } = intent.action else {
+                panic!("not a need: {input:?}");
+            };
+            assert!(surface
+                .document()
+                .unwrap()
+                .check_item_intent(intent)
+                .is_ok());
+            revision += 1;
+            let count = u64::from(count).min(total - first);
+            surface
+                .show(files(count, first, total, revision, None))
+                .unwrap();
+            answered += 1;
+        } else {
+            assert!(matches!(input, Input::Redraw | Input::Ignored), "{input:?}");
+        }
+        frame(&mut surface, &mut target);
+        let _ = surface.release_held();
+    }
+    panic!("the wheel stopped after {answered} answers");
+}
+
 /// MUI-026, MUI-027: when the revision answering a person's `need` holds
 /// the row it asked for, `release_held`, called after every frame
 /// presented with no key held, gives that row's select once a frame of
