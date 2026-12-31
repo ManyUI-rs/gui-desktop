@@ -133,6 +133,27 @@ fn text_typed_right_after_tab_goes_to_the_entry_tab_reached() {
     assert_eq!(surface.key(typed("y")), edit("host", 1, insert("y")));
 }
 
+/// FileManager's case (MUI-052): a screen with a text entry and choices,
+/// Erase first, not marked `with_ok()`. Enter in the field selects
+/// nothing, on the first press and on the next once a frame is shown,
+/// where it used to select the list's cursor, Erase.
+#[test]
+fn enter_in_a_field_selects_nothing_on_a_screen_not_marked_ok() {
+    let doc = document(
+        "rename",
+        vec![entry("name", "a.txt"), choice("erase"), choice("back")],
+    )
+    .with_revision(1);
+    let (mut surface, mut target) = shown(doc);
+    assert_eq!(surface.focused_entry(), Some("name"));
+    for _ in 0..2 {
+        let enter = surface.key(key(Key::Activate));
+        assert!(!matches!(enter, Input::Select(_)), "{enter:?}");
+        assert_eq!(surface.focused_entry(), Some("name"));
+        frame(&mut surface, &mut target);
+    }
+}
+
 #[test]
 fn enter_typed_while_edits_are_unanswered_waits_for_the_last_answer() {
     let (mut surface, mut target) = shown(form(1, "ab"));

@@ -18,9 +18,9 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "776117ac80d0e82a4a7af0ef807e359309e78fcb" }
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "3a349432255b1a18e64b199a30d2b68fbd6b7a98" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "3a349432255b1a18e64b199a30d2b68fbd6b7a98" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "bf85efb66f0196b54b98082beb52c7834708d7ea" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "4cedf12da9ff7ab0f2b7d3af508810d2bfb63087" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "4cedf12da9ff7ab0f2b7d3af508810d2bfb63087" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11 (the
 # features), and on macOS (AppKit) and Windows (Win32), always built.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
