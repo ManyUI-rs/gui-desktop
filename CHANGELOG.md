@@ -11,12 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Text areas (MUI-059 stage 1, part 2b), on `manyui-raster`'s drawing,
   height, scrolling and keys (part 2a). **Pins:** `manyui-raster` at
-  `fd20cec` (branch `area-host-api`, on `text-area-stage1`, in review:
-  `RasterKey::PrimaryEnter`, `RasterPage::caret` and KG-08e as narrowed
-  on 2027-01-01) and `manyui-core` and
+  main `88600ee` (the merge of `area-host-api`: `RasterKey::PrimaryEnter`,
+  `RasterPage::caret` and KG-08e as narrowed on 2027-01-01) and
+  `manyui-core` and
   `manyui-gate` at `manyui-rs` main `03069fe`, which merges part 1; the
-  lock holds one `manyui-core` and one `manyui-raster`. The pins move to
-  the merged mains once the raster's `area-host-api` is merged. Every key below
+  lock holds one `manyui-core` and one `manyui-raster`. Every key below
   is tested on a PC and on a Mac where the platform changes it.
   - **Keys.** While a text area has the focus (`Surface::focused_entry`
     names it, `Surface::focused_area` is true), typed text and an input

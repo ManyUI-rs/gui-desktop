@@ -18,7 +18,7 @@ readme = "../../README.md"
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "fd20ceca30706b746f8e4173b947b6a0e05805b5" }
+manyui-raster = { git = "https://github.com/ManyUI-rs/manyui-raster.git", rev = "88600eeac91782845cee550ec0eed97954fb7733" }
 manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "03069fef5c6d2a077b87a77e0bb3dfbf270af952" }
 manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "03069fef5c6d2a077b87a77e0bb3dfbf270af952" }
 # Apache-2.0 OR MIT: the window and its events, on Wayland and X11 (the
