@@ -224,7 +224,7 @@ fn type_keys(
 #[test]
 fn keys_typed_before_the_frame_of_the_answer_wait_for_it() {
     // The application answers each edit with a new revision at once, and
-    // no frame is presented between the keys: no key is lost, as when the
+    // no frame is presented between the keys: no letter is lost, as when the
     // window's frames are slow.
     let mut editor = Editor::new(Vec::new());
     let (mut surface, mut target) = shown(editor.document());
