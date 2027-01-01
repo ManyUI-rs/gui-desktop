@@ -2055,3 +2055,5 @@ mod region_tests;
 mod stroke_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod waiting_tests;

@@ -147,8 +147,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for them with the same `winit`, `softbuffer` and AccessKit crates
   (PF-01), checked from Linux with `cargo check` and `cargo clippy`.
   The tests have run once on a Mac, all passing but the licence check,
-  which needs `cargo-deny`; none has run on Windows; the manual window
-  checks have not been done. Both stay not qualified, and the README
+  which needs `cargo-deny`; none has run on Windows. The eight manual
+  window checks ran once on a Mac (macOS 26.6.2, arm64, Retina, French
+  keyboard, debug build, revision `3fa8d64`): (1) memory 174 MB at open,
+  185 MB after the checks, about 1 % CPU, with a peak of 1015 MB within
+  the first 44 s, not exceeded later, cause unknown, `MALLOC_LARGE`
+  127 MB (ticket); (2) Retina sharpness, (3) a held arrow, Cmd+Tab,
+  release, return, (4) Cmd+S then Cmd+F, (5) the dead key ^ then e,
+  (6) Cmd+V twice with text from another application, (7) VoiceOver in
+  the list and (8) Cmd+Q: ok. Not tried: a release build, an input
+  method (Japanese, say), several screens, an Intel Mac. Checks 3 and 4
+  are being redone on the revision with `main`'s key queue. Both stay
+  not qualified, and the README
   says so (PF-03), with the command that opens an example on a Mac. Pen input stays
   Linux's only (PF-10): the Wayland glue (`pen::wayland`, its reader
   thread) and its crates (`wayland-client`, `wayland-backend`,
@@ -622,6 +632,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `accesskit` and `atspi` (the Linux accessibility bridge), with no
   maintained version; to revisit when `accesskit` or `atspi` move off
   them, or by 2027-04-01. Any other advisory still fails.
+- `zbus` and `zbus_macros` 5.19.3 in `Cargo.lock` (were 5.19.2), through
+  `accesskit_unix` and `atspi`, for RUSTSEC-2026-0752 (a deadlock can
+  stop a D-Bus service from answering calls). The manifests and the pins
+  are unchanged. The same update of the lock also moves six dependencies
+  from `windows-sys` 0.59 to 0.52 (`arboard`, `errno`, `os_pipe`, both
+  `rustix`, `tempfile`), and drops `windows-sys` 0.59 from it.
 - `zbus` 5.19.2 and `zvariant` 5.15.2 in `Cargo.lock` (were 5.19.1 and
   5.15.1), through `accesskit_unix` and `atspi`, for RUSTSEC-2026-0740 (one
   D-Bus message can cut a program off the bus or use up its memory) and

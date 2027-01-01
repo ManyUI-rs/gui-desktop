@@ -10,10 +10,26 @@
 //!
 //! The crate also builds for macOS and Windows (MUI-060), which are not
 //! qualified (PF-03): the tests have run once on a Mac, all passing but
-//! the licence check, which needs `cargo-deny`; none has run on Windows;
-//! the manual window checks have not been done. There, Primary is
-//! Cmd on macOS ([`Platform`]), Option types text, and there is no pen
-//! input (PF-10).
+//! the licence check, which needs `cargo-deny`; none has run on Windows.
+//! The eight manual window checks ran once on a Mac (macOS 26.6.2,
+//! arm64, Retina, French keyboard, debug build, revision `3fa8d64`):
+//!
+//! 1. memory: 174 MB at open, 185 MB after the checks, about 1 % CPU; a
+//!    peak of 1015 MB within the first 44 s, not exceeded later, cause
+//!    unknown, `MALLOC_LARGE` 127 MB (ticket);
+//! 2. Retina sharpness: ok;
+//! 3. a held arrow, Cmd+Tab, release, return: ok;
+//! 4. Cmd+S then Cmd+F: ok;
+//! 5. the dead key ^ then e: ok;
+//! 6. Cmd+V twice, with text from another application: ok;
+//! 7. VoiceOver in the list: ok;
+//! 8. Cmd+Q: ok.
+//!
+//! Not tried: a release build, an input method (Japanese, say), several
+//! screens, an Intel Mac. Checks 3 and 4 are being redone on the
+//! revision with `main`'s key queue, which changes how keys wait for a
+//! frame. There, Primary is Cmd on macOS ([`Platform`]), Option types
+//! text, and there is no pen input (PF-10).
 //!
 //! # Drawn is not presented
 //!

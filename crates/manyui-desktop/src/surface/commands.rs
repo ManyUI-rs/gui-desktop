@@ -115,7 +115,8 @@ impl Surface {
     /// screen, on a screen with a row menu, it focuses that item and opens
     /// its menu; with the menu open, it closes it. Anywhere else, and on a
     /// screen without row menus, it does nothing at all (CM-20), nor while
-    /// a paste into a text area is under way, as [`Self::button`].
+    /// a paste into a text area is under way or keys wait, as
+    /// [`Self::button`].
     pub fn secondary_button(&mut self) -> Input {
         if !self.document().is_some_and(has_menus) || self.keys_wait() {
             return Input::Ignored;
