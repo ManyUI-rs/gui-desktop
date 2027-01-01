@@ -187,7 +187,10 @@ the damage into the window's next buffer and presents it. Only when
 `ControllerGate::presented`, and only then do clicks hit that frame's
 targets. On a desktop, `Ok` means the buffer was committed to the
 compositor: the closest point a client can observe. Keys and clicks act
-only on the frame presented (MUI-022, MUI-052).
+only on the frame presented (MUI-022, MUI-052). A key typed before that
+frame is on screen is not lost: it waits, and acts on the frame once
+presented, in order; a click then does nothing, and Enter or a shortcut
+pressed for a focus the screen does not show yet is still refused.
 
 ## Keys
 

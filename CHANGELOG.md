@@ -743,6 +743,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keys typed faster than frames are no longer lost (MUI-022, MUI-048;
+  reported by MailClient on X11). A key or an input method's text that
+  arrived between the application's `show()` and the next presented
+  frame was refused by the gate (`GateError::NotOnScreen`) and given as
+  `Input::Refused`: typing in a text entry or area lost every key but one
+  per frame ("after" became "aftr" in a large area, and most of what was
+  typed during a long paste). Such a key now gives `Input::Ignored` and
+  waits in the queue behind a paste, with its rules: given by
+  `Surface::release_held` after the frame, in order, one per presented
+  frame, through the gate and the renderer as if pressed then (a held
+  Enter, the KG-08a and KG-08d reveal first, edits counted in flight);
+  dropped when the host moves the focus or the screen; a redraw asked
+  while anything waits; at most `MAX_WAITING`; the interrupt keys never
+  wait; a press does nothing meanwhile. This holds for every key, a
+  list's arrows and Enter included, not only a field's: a person's key
+  never vanishes silently. Show, then act: a key that may act (Enter
+  outside a text area, Primary+Enter, a key the screen binds to a
+  command) is still refused when the focus of the state keys act on is
+  not the one the frame on screen shows (a Down not presented yet), and
+  one waiting behind a key that moved the focus (Tab) is dropped, as the
+  gate refuses an action on a focus moved since the frame
+  (`GateError::UnseenFocus`, which stays a refusal). A press and an
+  action of assistive technology before a frame stay refused. The gate
+  and the renderer are unchanged. The defect dates from the gate's first
+  version (`manyui-gate` `d615274`): the surface always gave that refusal
+  to the host, on `main` and `macos` too.
 - A wheel notch no longer loses the `need` one of its lines gives (MUI-026,
   MUI-027; reported by FileManager). `Surface::scroll` kept only the last
   line's input, so a `need` from the first or second of a notch's lines was

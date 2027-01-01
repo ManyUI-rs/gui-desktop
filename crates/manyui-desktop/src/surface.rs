@@ -15,7 +15,9 @@
 //! tested against. Keys and clicks therefore act only on the frame
 //! presented (MUI-022, MUI-052, MUI-053). On a desktop, `Ok` means the
 //! buffer was committed to the compositor: the closest point a client can
-//! observe.
+//! observe. A key typed between a document shown and its frame presented
+//! is not lost: it waits for that frame and acts on it
+//! ([`Surface::release_held`]); a click there does nothing.
 //!
 //! # Text entries (MUI-048)
 //!
@@ -85,7 +87,7 @@ use manyui_raster::{
 use crate::access::{AccessAction, Commands, Instruments, Locale};
 use crate::clipboard::{Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
-use crate::keys::{primary_c, EntryKey, Key, KeyEvent, KeyFilter, Platform};
+use crate::keys::{primary_c, CommandKey, EntryKey, Key, KeyEvent, KeyFilter, Platform};
 use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
@@ -262,7 +264,11 @@ pub enum Input {
     /// [`Surface::key`]). The application's.
     Key(Key),
     /// Refused by the gate: no frame matching the state is on screen yet,
-    /// or the focus moved since the frame presented. Nothing changed.
+    /// or the focus moved since the frame presented. Nothing changed. A
+    /// key or an input method's text refused because no frame is on screen
+    /// yet is not given so: it waits for that frame, and
+    /// [`Surface::release_held`] gives it then; a press or an action of
+    /// assistive technology is.
     Refused(GateError),
 }
 
@@ -347,6 +353,13 @@ pub struct Surface {
     /// where each one given left it: the host moving it elsewhere drops
     /// the rest.
     waiting_focus: Option<FocusMark>,
+    /// Where the focus was when the first of `waiting` was typed: a key
+    /// that may act, waiting behind one that moved it, is dropped.
+    typed_focus: Option<FocusMark>,
+    /// Where the focus is in the frame on screen: a key that may act,
+    /// refused before a frame, waits only while the focus is where that
+    /// frame shows it.
+    shown_focus: Option<FocusMark>,
 }
 
 /// Where the focus is in the state keys act on: the screen, then the
@@ -367,7 +380,7 @@ const MAX_WAITING: usize = 1024;
 
 /// Something typed while a paste was under way (MUI-059 TA-13), given in
 /// its turn once the paste's inserts are.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Waiting {
     Key(KeyEvent),
     Commit(String),
@@ -445,6 +458,8 @@ impl Surface {
             pasting: None,
             waiting: VecDeque::new(),
             waiting_focus: None,
+            typed_focus: None,
+            shown_focus: None,
         })
     }
 
@@ -835,6 +850,7 @@ impl Surface {
         }
         self.pending = None;
         self.queued = None;
+        self.shown_focus = None;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
@@ -940,6 +956,7 @@ impl Surface {
             self.locale = None;
             self.commands = None;
             self.queued = None;
+            self.shown_focus = None;
             return Ok(Presented::Background);
         }
         let Some((token, targets, access, instruments, locale, commands)) = self.pending.take()
@@ -960,6 +977,7 @@ impl Surface {
             Ok(()) => {
                 // The gate's controller is now the one this frame drew.
                 self.refresh_entry();
+                self.shown_focus = Some(self.focus_mark());
                 Ok(Presented::Frame)
             }
             Err(error) => {
@@ -1028,7 +1046,7 @@ impl Surface {
     /// which the rest of the paste moves, and would send the rest
     /// elsewhere.
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
-        if self.pasting_now() {
+        if self.keys_wait() {
             return match action {
                 AccessAction::Insert(_) => self.wait(Waiting::Access(key.to_owned(), action)),
                 _ => Input::Ignored,
@@ -1186,7 +1204,12 @@ impl Surface {
 
     /// A key event of the window. Releases, synthetic keys, keys during
     /// composition and repeats of keys that are not navigation keys are
-    /// ignored (MUI-022).
+    /// ignored (MUI-022). A key the gate refuses because the frame of the
+    /// state keys act on is not on screen yet (the application's answer
+    /// to the key before, not presented) gives [`Input::Ignored`] and
+    /// waits: [`Self::release_held`] gives it after that frame, and every
+    /// key typed meanwhile after it, in order. The interrupt keys never
+    /// wait, and a press does nothing while keys wait.
     ///
     /// While a text entry has the focus ([`Self::focused_entry`], MUI-048
     /// §4), the text the key typed ([`KeyEvent::text`], any script) is
@@ -1265,15 +1288,31 @@ impl Surface {
     /// falling to the entry. A command key the renderer refuses gives
     /// [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
-        // What the filter takes, typed while a paste is under way, waits
-        // behind its inserts (TA-13); the interrupt keys never wait.
+        // What the filter takes, typed while a paste is under way or while
+        // keys wait, waits behind them (TA-13); the interrupt keys never
+        // wait.
         let taken = event.pressed && !event.synthetic && !self.keys.composing();
         let copies = self.area && self.keys.accept_area_edit(&event).is_some();
         let interrupt = event.key == Some(Key::Interrupt) && (!copies || self.masked_copy(&event));
-        if taken && !interrupt && self.pasting_now() {
+        if taken && !interrupt && self.keys_wait() {
             return self.wait(Waiting::Key(event));
         }
-        self.key_now(event)
+        let input = self.key_now(event.clone());
+        if taken && input == Input::Refused(GateError::NotOnScreen) {
+            // A key that may act, pressed while the focus is not where the
+            // frame on screen shows it (a Down not presented yet, say), is
+            // for a focus the person has not seen: refused, as the gate
+            // refuses an action on a focus moved since the frame (MUI-052).
+            let unseen = self.shown_focus.as_ref() != Some(&self.focus_mark());
+            if unseen && self.may_act(&event) {
+                return input;
+            }
+            // Typed before the frame of the state keys act on is on screen
+            // (the host's answer to the key before, say): it waits for that
+            // frame, instead of being lost. The gate changed nothing.
+            return self.wait(Waiting::Key(event));
+        }
+        input
     }
 
     /// Whether `event` is Primary+C in a document holding a `SecretEntry`
@@ -1395,10 +1434,14 @@ impl Surface {
         if self.entry.is_none() || text.is_empty() {
             return Input::Ignored;
         }
-        if self.pasting_now() {
+        if self.keys_wait() {
             return self.wait(Waiting::Commit(text.to_owned()));
         }
-        self.commit_now(text)
+        match self.commit_now(text) {
+            // Before the frame of the state keys act on: it waits, as a key.
+            Input::Refused(GateError::NotOnScreen) => self.wait(Waiting::Commit(text.to_owned())),
+            input => input,
+        }
     }
 
     /// [`Self::commit`], now.
@@ -1475,19 +1518,30 @@ impl Surface {
     ///
     /// In a text area (MUI-059), it otherwise gives the next insert of a
     /// paste cut into several (TA-13), one per call, while that area keeps
-    /// the focus on that screen; then, one at a time, what was typed while
-    /// the paste was under way ([`Self::key`], [`Self::commit`]), in the
-    /// order it was typed, each on the frame the one before it led to.
+    /// the focus on that screen. Then, one at a time, what waits
+    /// ([`Self::key`], [`Self::commit`]): what was typed while the paste
+    /// was under way, and any key or input method's text typed before the
+    /// frame of the state keys act on was on screen (the host's answer to
+    /// the key before it not presented yet), which the gate refuses
+    /// (`GateError::NotOnScreen`) and would otherwise lose. In the order
+    /// typed, each on the frame the one before it led to, through the gate
+    /// and the renderer's rules as if pressed then: a held Enter, the
+    /// KG-08a and KG-08d reveal first, an edit's count in flight. A key
+    /// that may act (Enter outside a text area, Primary+Enter, a command's
+    /// key) waiting behind one that moved the focus is dropped, as the gate
+    /// refuses an action on a focus moved since the frame: it was pressed
+    /// for a focus the person had not seen.
+    ///
     /// When the host moves the focus or the screen meanwhile (a revision
     /// that disables or removes the area, say), the rest of the paste and
-    /// everything waiting are dropped: typed for that area, they would go
-    /// to whatever has the focus now. The focus the waiting keys move
+    /// everything waiting are dropped: typed for where the focus was, they
+    /// would go to whatever has it now. The focus the waiting keys move
     /// themselves (Tab) is theirs. While anything is left, the surface asks
     /// for a redraw ([`Self::needs_redraw`]), so that a next frame comes,
     /// and with it the next call, even when the host answers with nothing.
     pub fn release_held(&mut self) -> Input {
         let input = self.release_next();
-        if self.pasting_now() {
+        if self.keys_wait() {
             self.redraw = true;
         }
         input
@@ -1529,12 +1583,14 @@ impl Surface {
         self.pasting = None;
         self.waiting.clear();
         self.waiting_focus = None;
+        self.typed_focus = None;
     }
 
-    /// Whether a paste into a text area is under way: inserts of it are
-    /// still to be given, or what was typed meanwhile still waits. What is
-    /// typed now waits behind them.
-    fn pasting_now(&self) -> bool {
+    /// Whether keys wait: the inserts of a paste into a text area are still
+    /// to be given, or keys, input method commits or inserts of assistive
+    /// technology typed during a paste or before a frame was on screen
+    /// still wait. What is typed now waits behind them.
+    fn keys_wait(&self) -> bool {
         self.pasting.is_some() || !self.waiting.is_empty()
     }
 
@@ -1543,11 +1599,36 @@ impl Surface {
     fn wait(&mut self, waiting: Waiting) -> Input {
         if self.waiting.is_empty() {
             self.waiting_focus = Some(self.focus_mark());
+            self.typed_focus = Some(self.focus_mark());
         }
         if self.waiting.len() < MAX_WAITING {
             self.waiting.push_back(waiting);
         }
+        // A next frame, and with it the next release.
+        self.redraw = true;
         Input::Ignored
+    }
+
+    /// Whether `event`, given now, may act rather than edit or move: Enter
+    /// outside a text area, Primary+Enter, or a key the screen binds to a
+    /// command there; never a field's edit (text, Backspace, a caret key,
+    /// Primary+V, Primary+C), nor a letter the screen does not bind.
+    fn may_act(&self, event: &KeyEvent) -> bool {
+        let edit = if self.area {
+            self.keys.accept_area_edit(event).is_some()
+        } else {
+            self.entry.is_some() && self.keys.accept_edit(&event.clone().unshifted()).is_some()
+        };
+        if edit {
+            return false;
+        }
+        let key = self.keys.accept(event);
+        matches!(key, Some(Key::PrimaryEnter))
+            || (key == Some(Key::Activate) && !self.area)
+            || self
+                .keys
+                .accept_command(event)
+                .is_some_and(|command| command != CommandKey::Menu && self.screen_binds(command))
     }
 
     /// The next insert of a paste into a text area, while that area of
@@ -1589,17 +1670,33 @@ impl Surface {
             return Input::Ignored;
         }
         while let Some(waiting) = self.waiting.pop_front() {
+            let again = waiting.clone();
             let input = match waiting {
                 Waiting::Key(event) => {
                     let composing = self.keys.composing();
                     self.keys.set_composing(false);
-                    let input = self.key_now(event);
+                    // A key that may act, typed while the focus was where an
+                    // earlier waiting key then moved it, was pressed for a
+                    // focus the person had not seen: dropped, as the gate
+                    // refuses an action on a focus moved since the frame
+                    // (MUI-052, show, then act).
+                    let unseen = self.typed_focus.as_ref() != Some(&self.focus_mark());
+                    let input = if unseen && self.may_act(&event) {
+                        Input::Ignored
+                    } else {
+                        self.key_now(event)
+                    };
                     self.keys.set_composing(composing);
                     input
                 }
                 Waiting::Commit(text) => self.commit_now(&text),
                 Waiting::Access(key, action) => self.access_action_now(&key, action),
             };
+            if input == Input::Refused(GateError::NotOnScreen) {
+                // Given before a frame is on screen: it waits for it.
+                self.waiting.push_front(again);
+                return Input::Ignored;
+            }
             // Where this one left the focus is the queue's own.
             self.waiting_focus = Some(self.focus_mark());
             if input != Input::Ignored {
@@ -1767,7 +1864,7 @@ impl Surface {
     /// would send the rest elsewhere. Pressed again once the paste is in,
     /// it acts. A release then only ends a splitter's drag.
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
-        if self.pasting_now() {
+        if self.keys_wait() {
             self.clicks.reset();
             if pressed || self.drag.is_none() {
                 return Input::Ignored;

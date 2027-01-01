@@ -127,14 +127,13 @@ fn keys_act_only_once_the_frame_is_presented() {
     assert!(surface.needs_redraw());
     surface.draw(&Labels::english()).unwrap();
     assert!(!surface.needs_redraw());
-    // Drawn, not presented: nothing acts.
-    assert_eq!(
-        surface.key(key(Key::Down)),
-        Input::Refused(GateError::NotOnScreen)
-    );
+    // Drawn, not presented: nothing acts, and the key waits for the frame.
+    assert_eq!(surface.key(key(Key::Down)), Input::Ignored);
+    assert_eq!(surface.focused_choice(), Some("a"));
     assert_eq!(surface.present(&mut target), Ok(Presented::Frame));
     assert!(surface.can_act());
-    assert_eq!(surface.key(key(Key::Down)), Input::Redraw);
+    // Presented: the key that waited acts on that frame.
+    assert_eq!(surface.release_held(), Input::Redraw);
     assert!(surface.needs_redraw());
     // The focus moved and is not drawn yet: Enter is refused.
     assert_eq!(
@@ -378,22 +377,19 @@ fn a_new_size_or_theme_closes_keys_until_a_frame_is_presented() {
     surface.resize(640, 480, 1.0);
     assert!(surface.needs_redraw());
     assert!(surface.shown_targets().is_none());
-    assert_eq!(
-        surface.key(key(Key::Down)),
-        Input::Refused(GateError::NotOnScreen)
-    );
+    // Nothing acts; the key waits for the new canvas's frame.
+    assert_eq!(surface.key(key(Key::Down)), Input::Ignored);
     frame(&mut surface, &mut target);
     assert_eq!(target.size, (640, 480));
-    assert_eq!(surface.key(key(Key::Down)), Input::Redraw);
+    assert_eq!(surface.release_held(), Input::Redraw);
     frame(&mut surface, &mut target);
     surface.set_theme(Theme {
         dark: true,
         accent: None,
     });
-    assert_eq!(
-        surface.key(key(Key::Down)),
-        Input::Refused(GateError::NotOnScreen)
-    );
+    assert_eq!(surface.key(key(Key::Down)), Input::Ignored);
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.release_held(), Input::Redraw);
     // The same size and theme change nothing.
     frame(&mut surface, &mut target);
     surface.resize(640, 480, 1.0);

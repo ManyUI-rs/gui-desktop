@@ -117,7 +117,7 @@ impl Surface {
     /// screen without row menus, it does nothing at all (CM-20), nor while
     /// a paste into a text area is under way, as [`Self::button`].
     pub fn secondary_button(&mut self) -> Input {
-        if !self.document().is_some_and(has_menus) || self.pasting_now() {
+        if !self.document().is_some_and(has_menus) || self.keys_wait() {
             return Input::Ignored;
         }
         let target = self.pointed();
@@ -191,7 +191,7 @@ impl Surface {
 
     /// Whether the screen shown binds `command` with the focus of the
     /// state keys act on, on this surface's platform ([`binds`]).
-    fn screen_binds(&self, command: CommandKey) -> bool {
+    pub(super) fn screen_binds(&self, command: CommandKey) -> bool {
         let platform = self.platform.key_platform();
         self.document()
             .is_some_and(|document| binds(document, self.shortcut_focus(), command, platform))

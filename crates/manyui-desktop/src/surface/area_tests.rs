@@ -722,6 +722,8 @@ struct Editor {
     revision: u64,
     /// The area: enabled, disabled, or removed.
     area: Option<bool>,
+    /// A single-line text entry `body` instead of the area.
+    single: bool,
     choices: Vec<&'static str>,
     given: Vec<Input>,
 }
@@ -733,14 +735,28 @@ impl Editor {
             caret: 0,
             revision: 1,
             area: Some(true),
+            single: false,
             choices,
             given: Vec::new(),
         }
     }
 
+    /// Holding `value`, the caret at its end.
+    fn holding(mut self, value: &str) -> Self {
+        self.value = Arc::from(value);
+        self.caret = u32::try_from(value.chars().count()).unwrap();
+        self
+    }
+
     fn document(&self) -> Document {
         let mut children = Vec::new();
-        if let Some(enabled) = self.area {
+        if self.single {
+            let mut body = entry("body", &self.value);
+            if let Widget::TextEntry { caret, .. } = &mut body {
+                *caret = self.caret;
+            }
+            children.push(body);
+        } else if let Some(enabled) = self.area {
             let mut body = area("body", "");
             if let Widget::TextArea {
                 value,
@@ -770,6 +786,12 @@ impl Editor {
 
     fn input(&mut self, surface: &mut Surface, input: Input) {
         match input {
+            Input::Entry(intent) if self.single => {
+                let applied = intent.edit.apply(&self.value, self.caret, 1024);
+                self.value = Arc::from(applied.value);
+                self.caret = applied.caret;
+                self.show(surface);
+            }
             Input::Entry(intent) => {
                 let applied =
                     intent
@@ -793,7 +815,7 @@ fn pasting(editor: &mut Editor) -> (Surface, Memory) {
     let first = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
     assert!(matches!(first, Input::Entry(_)), "{first:?}");
     editor.input(&mut surface, first);
-    assert!(surface.pasting_now());
+    assert!(surface.keys_wait());
     (surface, target)
 }
 
@@ -815,7 +837,7 @@ fn what_waits_behind_a_paste_is_dropped_when_the_host_takes_the_area_away() {
         // application: no letter, no select.
         assert!(editor.given.is_empty(), "{area:?}: {:?}", editor.given);
         assert_eq!(editor.value, first, "the rest of the paste dropped");
-        assert!(!surface.pasting_now());
+        assert!(!surface.keys_wait());
         assert!(!surface.needs_redraw());
         // What is typed now acts at once.
         assert_ne!(surface.key(plain(NamedKey::ArrowDown)), Input::Ignored);
@@ -833,7 +855,7 @@ fn what_waits_behind_a_paste_is_given_even_when_the_host_answers_cancel_with_not
     run_window(&mut surface, &mut target, &mut editor);
     assert_eq!(editor.given, [Input::Cancel]);
     assert_eq!(&*editor.value, long_text() + "ab");
-    assert!(!surface.pasting_now());
+    assert!(!surface.keys_wait());
     assert!(!surface.needs_redraw());
     // The keyboard and the pointer act at once again.
     assert!(matches!(surface.key(typed("c")), Input::Entry(_)));
@@ -860,9 +882,169 @@ fn what_waits_behind_a_paste_is_given_even_when_the_host_ignores_a_key() {
     let keys = [Key::Letter('z'), Key::Letter('a'), Key::Letter('b')].map(Input::Key);
     assert_eq!(editor.given, keys);
     assert_eq!(&*editor.value, long_text());
-    assert!(!surface.pasting_now());
+    assert!(!surface.keys_wait());
     assert!(!surface.needs_redraw());
     assert_eq!(surface.key(typed("q")), Input::Key(Key::Letter('q')));
+}
+
+/// One turn of the window's loop (`window.rs`): a frame if the surface
+/// asks for one, then one release, given to the application.
+fn window_turn(surface: &mut Surface, target: &mut Memory, app: &mut Editor) {
+    if !surface.needs_redraw() || frame(surface, target) != Presented::Frame {
+        return;
+    }
+    let mut input = surface.release_held();
+    if input == Input::Ignored {
+        input = surface.run_queued();
+    }
+    if input != Input::Ignored {
+        app.input(surface, input);
+    }
+}
+
+/// `text` typed into `surface`, a press and a release per character, as
+/// the window gives them, what each gives to `app`; a window turn after
+/// every `per_turn` characters, none with 0.
+fn type_keys(
+    surface: &mut Surface,
+    target: &mut Memory,
+    app: &mut Editor,
+    text: &str,
+    per_turn: usize,
+) {
+    for (index, character) in text.chars().enumerate() {
+        let mut event = typed(&character.to_string());
+        for pressed in [true, false] {
+            event.pressed = pressed;
+            let input = surface.key(event.clone());
+            assert!(
+                !matches!(input, Input::Refused(_)),
+                "{character:?}: {input:?}"
+            );
+            if input != Input::Ignored {
+                app.input(surface, input);
+            }
+        }
+        if per_turn > 0 && index % per_turn == per_turn - 1 {
+            window_turn(surface, target, app);
+        }
+    }
+}
+
+#[test]
+fn keys_typed_before_the_frame_of_the_answer_wait_for_it() {
+    // The application answers each edit with a new revision at once, and
+    // no frame is presented between the keys: in a text area and in a
+    // single-line entry, no key is lost (as the window does when a frame
+    // is slow).
+    for single in [false, true] {
+        let mut editor = Editor::new(Vec::new());
+        editor.single = single;
+        let (mut surface, mut target) = shown(editor.document());
+        let first = surface.key(typed("a"));
+        assert!(matches!(first, Input::Entry(_)), "{first:?}");
+        editor.input(&mut surface, first);
+        for text in ["f", "t", "e", "r"] {
+            // Refused by the gate, it waits rather than being lost.
+            assert_eq!(surface.key(typed(text)), Input::Ignored, "{single}");
+        }
+        // An input method's text too.
+        assert_eq!(surface.commit("!"), Input::Ignored);
+        assert!(surface.keys_wait());
+        run_window(&mut surface, &mut target, &mut editor);
+        assert_eq!(&*editor.value, "after!", "single line: {single}");
+        assert!(editor.given.is_empty(), "{:?}", editor.given);
+        assert!(!surface.keys_wait());
+        assert!(!surface.needs_redraw());
+        // With a frame between the keys, the same.
+        let mut editor = Editor::new(Vec::new());
+        editor.single = single;
+        let (mut surface, mut target) = shown(editor.document());
+        type_keys(&mut surface, &mut target, &mut editor, "after", 1);
+        run_window(&mut surface, &mut target, &mut editor);
+        assert_eq!(&*editor.value, "after", "single line: {single}");
+    }
+}
+
+#[test]
+fn keys_typed_during_a_paste_into_a_large_area_with_slow_frames_all_arrive() {
+    // About 90 KB in the area, 90 KB more pasted; keys come several to a
+    // frame, during the paste and after it.
+    let line = "x".repeat(99) + "\n";
+    let before = line.repeat(900);
+    let pasted = "y".repeat(99) + "\n";
+    let pasted = pasted.repeat(900);
+    let mut editor = Editor::new(Vec::new()).holding(&before);
+    let (mut surface, mut target) = shown(editor.document());
+    surface.set_clipboard(Some(Box::new(Board::holding(&pasted))));
+    let first = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
+    editor.input(&mut surface, first);
+    let during = "END typed during the paste";
+    type_keys(&mut surface, &mut target, &mut editor, during, 3);
+    run_window(&mut surface, &mut target, &mut editor);
+    assert!(!surface.keys_wait());
+    // Once it is in, keys still come faster than frames: two to a frame,
+    // each between the host's answer to the one before and its frame.
+    type_keys(&mut surface, &mut target, &mut editor, " after", 2);
+    run_window(&mut surface, &mut target, &mut editor);
+    assert_eq!(
+        editor.value.len(),
+        before.len() + pasted.len() + during.len() + 6
+    );
+    assert!(editor.value.starts_with(&before));
+    assert_eq!(&editor.value[before.len()..][..pasted.len()], pasted);
+    assert!(editor.value.ends_with("END typed during the paste after"));
+    assert!(editor.given.is_empty(), "{:?}", editor.given);
+    assert!(!surface.keys_wait());
+}
+
+#[test]
+fn an_enter_typed_before_the_frame_acts_on_it_in_an_entry_on_a_screen_marked_ok() {
+    let send = Input::Select(Select {
+        screen_id: "reply".into(),
+        choice_id: "send".into(),
+    });
+    // Enter after the frame of the answer to "x": what it gives.
+    let mut editor = Editor::new(vec!["send", "drop"]);
+    editor.single = true;
+    let (mut surface, mut target) = shown(editor.document());
+    let input = surface.key(typed("x"));
+    editor.input(&mut surface, input);
+    window_turn(&mut surface, &mut target, &mut editor);
+    let input = surface.key(plain(NamedKey::Enter));
+    editor.input(&mut surface, input);
+    run_window(&mut surface, &mut target, &mut editor);
+    let after_the_frame = editor.given.clone();
+    assert_eq!(after_the_frame, std::slice::from_ref(&send));
+    // Enter before it: it waits, and gives the same on that frame.
+    let mut editor = Editor::new(vec!["send", "drop"]);
+    editor.single = true;
+    let (mut surface, mut target) = shown(editor.document());
+    let input = surface.key(typed("x"));
+    editor.input(&mut surface, input);
+    assert_eq!(surface.key(plain(NamedKey::Enter)), Input::Ignored);
+    run_window(&mut surface, &mut target, &mut editor);
+    assert_eq!(editor.given, after_the_frame);
+    assert_eq!(&*editor.value, "x");
+    // Behind a Tab that waits too, the focus moves before the person saw
+    // it: the Enter is dropped, never acting on a choice not shown.
+    let mut editor = Editor::new(vec!["send", "drop"]);
+    editor.single = true;
+    let (mut surface, mut target) = shown(editor.document());
+    let input = surface.key(typed("x"));
+    editor.input(&mut surface, input);
+    assert_eq!(surface.key(plain(NamedKey::Tab)), Input::Ignored);
+    assert_eq!(surface.key(plain(NamedKey::Enter)), Input::Ignored);
+    run_window(&mut surface, &mut target, &mut editor);
+    assert!(editor.given.is_empty(), "{:?}", editor.given);
+    assert_eq!(surface.focused_entry(), None, "the Tab moved the focus");
+    assert!(!surface.keys_wait());
+    // Pressed once the frame shows where the focus went, it acts.
+    let input = surface.key(plain(NamedKey::Enter));
+    assert!(
+        !matches!(input, Input::Ignored | Input::Refused(_)),
+        "{input:?}"
+    );
 }
 
 #[test]
