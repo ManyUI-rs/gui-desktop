@@ -114,9 +114,10 @@ impl Surface {
     /// the primary button on macOS. On a row or tile of the frame on
     /// screen, on a screen with a row menu, it focuses that item and opens
     /// its menu; with the menu open, it closes it. Anywhere else, and on a
-    /// screen without row menus, it does nothing at all (CM-20).
+    /// screen without row menus, it does nothing at all (CM-20), nor while
+    /// a paste into a text area is under way, as [`Self::button`].
     pub fn secondary_button(&mut self) -> Input {
-        if !self.document().is_some_and(has_menus) {
+        if !self.document().is_some_and(has_menus) || self.pasting_now() {
             return Input::Ignored;
         }
         let target = self.pointed();

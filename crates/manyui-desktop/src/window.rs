@@ -30,8 +30,8 @@
 //! committed text from `Ime::Commit`. An input method is allowed only
 //! while an entry or a text area has the focus (`Window::set_ime_allowed`),
 //! its purpose normal (an entry is never a secret), and its candidates are
-//! put by the entry's box, or by a text area's caret (MUI-059 TA-53), as
-//! the frame on screen drew them (`Window::set_ime_cursor_area`). A key and a commit are
+//! put by the caret of the entry or text area (MUI-059 TA-53), as the
+//! frame on screen drew it (`Window::set_ime_cursor_area`). A key and a commit are
 //! never both given for one key press: `winit`'s X11 backend gives an
 //! XIM's text either as a key event or, while it composes, as a commit,
 //! and on Wayland a key the input method passes on is a key event only.
@@ -334,7 +334,7 @@ struct Handler<A> {
     pen: Option<PenInput>,
     /// An input method is allowed: a text entry has the focus.
     ime_allowed: bool,
-    /// Where the input method was last told the focused entry's box is.
+    /// Where the input method was last told the focused entry's caret is.
     ime_area: Option<PixelRect>,
 }
 
@@ -410,8 +410,9 @@ impl<A: Application> Handler<A> {
     /// Allow an input method only while a text entry or area has the focus
     /// (MUI-048 §5, MUI-059 TA-53): it never takes the keys of a list or a
     /// shortcut, nor a key typed while a masked field is on screen
-    /// (MUI-047). Its candidates go by the entry's box, or the area's
-    /// caret, as the frame on screen drew them.
+    /// (MUI-047). Its candidates go by the caret of the entry or area, as
+    /// the frame on screen drew it; when it draws none (out of view), the
+    /// input method keeps the place it was last given.
     fn sync_ime(&mut self) {
         let Some(shown) = &self.window else {
             return;

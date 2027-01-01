@@ -294,9 +294,12 @@ fn primary_enter_in_an_area_answers_as_enter_in_an_entry() {
         choice_id: "send".into(),
     });
     assert!(given.contains(&send), "{given:?}");
-    // Before a frame is presented, nothing.
-    let mut surface = super::tests::surface(screen(area("body", "ab")));
-    assert_eq!(surface.key(enter()), Input::Ignored);
+    // Before a frame is presented, refused as Enter in an entry is.
+    let mut in_entry = super::tests::surface(screen(entry("subject", "ab")));
+    let mut in_area = super::tests::surface(screen(area("body", "ab")));
+    let refused = in_entry.key(plain(NamedKey::Enter));
+    assert!(matches!(refused, Input::Refused(_)), "{refused:?}");
+    assert_eq!(in_area.key(enter()), refused);
 }
 
 #[test]
@@ -333,28 +336,41 @@ fn primary_enter_shows_a_cursor_out_of_view_before_taking_it() {
 
 #[test]
 fn primary_enter_waits_for_the_answers_to_edits_in_flight() {
-    let (mut surface, mut target) = shown(reply(1, "ab", true));
-    assert_eq!(
-        surface.key(typed("c")),
-        edit("reply", "body", 1, insert("c"))
-    );
-    let enter = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
-    // Held, not given on a value the person has not seen.
-    assert_eq!(surface.key(enter.clone()), Input::Ignored);
-    assert_eq!(surface.release_held(), Input::Ignored);
-    surface.show(reply(2, "abc", true)).unwrap();
-    frame(&mut surface, &mut target);
-    assert_eq!(surface.release_held(), Input::Confirm);
-    assert_eq!(surface.release_held(), Input::Ignored, "once only");
-    // A key typed meanwhile drops it.
-    surface.key(typed("d"));
-    assert_eq!(surface.key(enter), Input::Ignored);
-    surface.key(typed("e"));
-    surface.show(reply(3, "abcd", true)).unwrap();
-    frame(&mut surface, &mut target);
-    surface.show(reply(4, "abcde", true)).unwrap();
-    frame(&mut surface, &mut target);
-    assert_eq!(surface.release_held(), Input::Ignored);
+    // In a text area and in a text entry alike: the renderer holds it.
+    type Screen = fn(u64, &str) -> Document;
+    let screens: [(&str, Screen); 2] = [
+        ("body", |revision, value| reply(revision, value, true)),
+        ("subject", |revision, value| {
+            document("reply", vec![entry("subject", value)])
+                .with_revision(revision)
+                .with_ok()
+        }),
+    ];
+    for (widget, screen) in screens {
+        let (mut surface, mut target) = shown(screen(1, "ab"));
+        assert_eq!(
+            surface.key(typed("c")),
+            edit("reply", widget, 1, insert("c"))
+        );
+        let enter = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+        // Held, not given on a value the person has not seen.
+        let held = surface.key(enter.clone());
+        assert!(!matches!(held, Input::Confirm), "{widget}: {held:?}");
+        assert_eq!(surface.release_held(), Input::Ignored, "{widget}");
+        surface.show(screen(2, "abc")).unwrap();
+        frame(&mut surface, &mut target);
+        assert_eq!(surface.release_held(), Input::Confirm, "{widget}");
+        assert_eq!(surface.release_held(), Input::Ignored, "once only");
+        // An edit typed after it drops it.
+        surface.key(typed("d"));
+        surface.key(enter);
+        surface.key(typed("e"));
+        surface.show(screen(3, "abcd")).unwrap();
+        frame(&mut surface, &mut target);
+        surface.show(screen(4, "abcde")).unwrap();
+        frame(&mut surface, &mut target);
+        assert_eq!(surface.release_held(), Input::Ignored, "{widget}");
+    }
 }
 
 #[test]
@@ -450,10 +466,6 @@ fn a_long_paste_arrives_whole_in_an_area_and_is_refused_in_an_entry() {
     assert_eq!(input, Input::Ignored);
     assert!(parts >= 3, "{parts}");
     assert_eq!(pasted, text, "in full, in order");
-    // A key typed during a long paste drops the rest.
-    surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
-    surface.key(typed("x"));
-    assert_eq!(surface.release_held(), Input::Ignored);
 
     // The same paste into a text entry: one insert, refused whole, never
     // cut (MUI-048).
@@ -466,6 +478,216 @@ fn a_long_paste_arrives_whole_in_an_area_and_is_refused_in_an_entry() {
     let input = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
     assert!(!matches!(input, Input::Entry(_)), "{input:?}");
     assert_eq!(surface.release_held(), Input::Ignored);
+}
+
+/// A host answering each edit of the area `body` on the screen `reply` as
+/// an application does: applied to its value with `apply_area`, then the
+/// next revision shown and a frame of it presented.
+struct Host {
+    value: Arc<str>,
+    caret: u32,
+    revision: u64,
+    target: Memory,
+}
+
+impl Host {
+    fn showing(value: &str, platform: Platform) -> (Surface, Self) {
+        let (surface, target) = shown_on(reply(1, value, true), platform);
+        let host = Self {
+            value: Arc::from(value),
+            caret: u32::try_from(value.chars().count()).unwrap(),
+            revision: 1,
+            target,
+        };
+        (surface, host)
+    }
+
+    fn answer(&mut self, surface: &mut Surface, input: Input) {
+        let Input::Entry(intent) = input else {
+            panic!("not an edit: {input:?}");
+        };
+        assert_eq!(intent.widget, "body");
+        let applied = intent
+            .edit
+            .apply_area(&self.value, self.caret, self.caret, 262_144, 65_536);
+        self.value = applied.value;
+        self.caret = applied.caret;
+        self.revision += 1;
+        let mut body = area("body", "");
+        if let Widget::TextArea {
+            value,
+            caret,
+            anchor,
+            ..
+        } = &mut body
+        {
+            *value = Arc::clone(&self.value);
+            *caret = self.caret;
+            *anchor = self.caret;
+        }
+        let doc = document("reply", vec![body])
+            .with_revision(self.revision)
+            .with_ok();
+        surface.show(doc).unwrap();
+        assert_eq!(frame(surface, &mut self.target), Presented::Frame);
+    }
+
+    /// Everything [`Surface::release_held`] gives after each frame,
+    /// answered, until it gives nothing; how many.
+    fn drain(&mut self, surface: &mut Surface) -> usize {
+        let mut given = 0;
+        loop {
+            match surface.release_held() {
+                Input::Ignored => return given,
+                input => self.answer(surface, input),
+            }
+            given += 1;
+        }
+    }
+}
+
+/// Text that `paste_keys` cuts into three inserts or more.
+fn long_text() -> String {
+    let line = "é".repeat(999) + "\n";
+    let text = line.repeat(MAX_AREA_INSERT_BYTES * 3 / line.len());
+    assert!(text.len() > 2 * MAX_AREA_INSERT_BYTES);
+    text
+}
+
+/// A long paste into the area holding `value`, with `between` done after
+/// its first insert is answered: the host's value once all is given.
+fn long_paste_with(
+    value: &str,
+    platform: Platform,
+    between: impl FnOnce(&mut Surface, Platform),
+) -> (Surface, Host) {
+    let (mut surface, mut host) = Host::showing(value, platform);
+    surface.set_clipboard(Some(Box::new(Board::holding(&long_text()))));
+    let first = surface.key(letter("v", primary(platform), platform));
+    host.answer(&mut surface, first);
+    between(&mut surface, platform);
+    let given = host.drain(&mut surface);
+    assert!(given >= 2, "{given}");
+    (surface, host)
+}
+
+#[test]
+fn what_is_typed_during_a_long_paste_is_given_after_it_in_order() {
+    for platform in PLATFORMS {
+        let (mut surface, host) = long_paste_with("", platform, |surface, platform| {
+            for text in ["x", "y"] {
+                assert_eq!(
+                    surface.key(letter(text, ModifiersState::empty(), platform)),
+                    Input::Ignored
+                );
+            }
+            assert_eq!(
+                surface.key(named(NamedKey::Enter, ModifiersState::empty(), platform)),
+                Input::Ignored
+            );
+            assert_eq!(
+                surface.key(letter("z", ModifiersState::empty(), platform)),
+                Input::Ignored
+            );
+            // A release waits for nothing and gives nothing.
+            let mut up = letter("z", ModifiersState::empty(), platform);
+            up.pressed = false;
+            assert_eq!(surface.key(up), Input::Ignored);
+        });
+        let expected = long_text() + "xy\nz";
+        assert_eq!(&*host.value, expected, "{platform:?}");
+        assert_eq!(host.caret, u32::try_from(expected.chars().count()).unwrap());
+        // Once it is in, a key acts at once again.
+        let input = surface.key(letter("w", ModifiersState::empty(), platform));
+        assert!(matches!(input, Input::Entry(_)), "{input:?}");
+    }
+    // A second paste typed meanwhile follows the first whole; Control+Q
+    // never waits.
+    let (_, host) = long_paste_with("", Platform::Pc, |surface, platform| {
+        assert_eq!(
+            surface.key(letter("v", primary(platform), platform)),
+            Input::Ignored
+        );
+        assert_eq!(surface.key(typed("!")), Input::Ignored);
+        let quit = letter("q", ModifiersState::CONTROL, platform);
+        assert_eq!(surface.key(quit), Input::Interrupt);
+    });
+    assert_eq!(&*host.value, long_text() + &long_text() + "!");
+}
+
+#[test]
+fn a_held_primary_v_neither_drops_nor_garbles_the_rest_of_a_paste() {
+    for platform in PLATFORMS {
+        let (mut surface, host) = long_paste_with("", platform, |surface, platform| {
+            // Its auto-repeat: pressed, with the Paste command, repeated.
+            let mut held = letter("v", primary(platform), platform);
+            held.repeat = true;
+            assert!(held.command.is_some());
+            for _ in 0..5 {
+                assert_eq!(surface.key(held.clone()), Input::Ignored);
+            }
+        });
+        assert_eq!(&*host.value, long_text(), "{platform:?}");
+        // Held down after the paste, it still pastes nothing.
+        let mut held = letter("v", primary(platform), platform);
+        held.repeat = true;
+        assert_eq!(surface.key(held), Input::Ignored);
+        assert_eq!(surface.release_held(), Input::Ignored);
+    }
+}
+
+#[test]
+fn a_press_during_a_long_paste_sends_the_rest_nowhere_else() {
+    let (mut surface, host) = long_paste_with("Hello ", Platform::Pc, |surface, _| {
+        // A press at the start of the area's first row, which would put
+        // the caret there.
+        let node = surface.accessibility().unwrap().get("widget:body").unwrap();
+        let rect = surface
+            .shown_targets()
+            .unwrap()
+            .rect(node.target.unwrap())
+            .unwrap();
+        surface.pointer_moved(f64::from(rect.x + 2), f64::from(rect.y + rect.height / 4));
+        assert_eq!(surface.button(true, 0), Input::Ignored);
+        assert_eq!(surface.button(false, 10), Input::Ignored);
+    });
+    assert_eq!(&*host.value, "Hello ".to_owned() + &long_text());
+    assert_eq!(
+        host.caret,
+        u32::try_from(host.value.chars().count()).unwrap(),
+        "at the end of the paste"
+    );
+    // Once it is in, a press acts again.
+    let input = surface.button(true, 1000);
+    assert!(
+        matches!(
+            &input,
+            Input::Entry(EntryIntent {
+                edit: TextEdit::Caret(CaretMove::To(_)),
+                ..
+            })
+        ),
+        "{input:?}"
+    );
+}
+
+#[test]
+fn an_input_methods_text_during_a_long_paste_is_given_after_it() {
+    let (_, host) = long_paste_with("", Platform::Pc, |surface, _| {
+        surface.set_composing(true);
+        assert_eq!(surface.commit("日本"), Input::Ignored);
+        // Keys typed while it composes are its own, as ever.
+        surface.set_composing(true);
+        assert_eq!(surface.key(typed("n")), Input::Ignored);
+        assert_eq!(surface.commit("語"), Input::Ignored);
+        // Assistive technology's insert waits as typed text; its caret,
+        // a place, does nothing.
+        let insert = AccessAction::Insert("!".into());
+        assert_eq!(surface.access_action("widget:body", insert), Input::Ignored);
+        let caret = AccessAction::SetCaret(0);
+        assert_eq!(surface.access_action("widget:body", caret), Input::Ignored);
+    });
+    assert_eq!(&*host.value, long_text() + "日本語!");
 }
 
 #[test]
@@ -546,28 +768,45 @@ fn an_input_method_commits_into_the_area_at_its_caret() {
 }
 
 #[test]
-fn the_input_methods_place_is_the_caret_on_its_row() {
+fn the_input_methods_place_is_the_caret_the_renderer_drew() {
+    let drawn = |surface: &Surface| surface.gate.as_ref()?.page()?.caret;
+    let boxed = |surface: &Surface, id: &str| {
+        let node = surface.accessibility()?.get(&format!("widget:{id}"))?;
+        surface.shown_targets()?.rect(node.target?)
+    };
+    // In a text area: the bar on the caret's row, inside the box.
     let (surface, _) = shown(reply(1, "first line\nsecond", true));
-    let node = surface.accessibility().unwrap().get("widget:body").unwrap();
-    let rect = surface
-        .shown_targets()
-        .unwrap()
-        .rect(node.target.unwrap())
-        .unwrap();
     let caret = surface.focused_entry_rect().unwrap();
-    assert_ne!(caret, rect, "the caret, not the box");
-    // Inside the box, on the second row, after its first characters.
-    assert!(
-        caret.x > rect.x + 20 && caret.x < rect.x + rect.width / 2,
-        "{caret:?} {rect:?}"
-    );
+    assert_eq!(Some(caret), drawn(&surface));
+    let rect = boxed(&surface, "body").unwrap();
+    assert!(caret.x > rect.x + 20 && caret.x < rect.x + rect.width / 2);
     assert!(caret.y > rect.y && caret.y + caret.height <= rect.y + rect.height);
-    assert!(
-        caret.height > 0 && caret.height < rect.height / 2,
-        "{caret:?}"
-    );
+    assert!(caret.height > 0 && caret.width < caret.height, "{caret:?}");
     let first = shown(reply(1, "", true)).0.focused_entry_rect().unwrap();
     assert!(first.y < caret.y, "{first:?} {caret:?}");
+    // In a text entry: the bar too, not the box.
+    let doc = document("form", vec![entry("subject", "hello"), choice("send")]);
+    let (mut surface, _) = shown(doc);
+    let caret = surface.focused_entry_rect().unwrap();
+    assert_eq!(Some(caret), drawn(&surface));
+    let rect = boxed(&surface, "subject").unwrap();
+    assert_ne!(caret, rect);
+    assert!(caret.x > rect.x && caret.x + caret.width <= rect.x + rect.width);
+    // Without a focused field, none.
+    surface.key(plain(NamedKey::Tab));
+    assert_eq!(surface.focused_entry(), None);
+    assert_eq!(surface.focused_entry_rect(), None);
+    // A focused area out of view draws no caret: none.
+    let mut children: Vec<Widget> = (0..40)
+        .map(|index| Widget::Text {
+            id: format!("note{index}"),
+            text: "A note above the message.".into(),
+        })
+        .collect();
+    children.push(area("body", "ab"));
+    let (surface, _) = shown(document("reply", children).with_revision(1));
+    assert!(surface.focused_area());
+    assert_eq!(surface.focused_entry_rect(), None);
 }
 
 #[test]

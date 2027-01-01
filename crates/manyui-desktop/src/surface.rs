@@ -35,11 +35,10 @@
 //! vertical keys and the visual row's ends are the renderer's, computed
 //! from the frame on screen, Primary+V pastes through `paste_keys`, whose
 //! inserts after the first go out one per presented frame
-//! ([`Surface::release_held`]), Primary+C copies the whole value of the
-//! frame on screen, and Primary+Enter is the screen's OK on a screen
-//! marked `with_ok()` (TA-23): the surface gives what OK gives, from the
-//! frame on screen, since the renderer turns its Enter into a line break
-//! there (see `Surface::area_ok`).
+//! ([`Surface::release_held`]), what is typed meanwhile waiting behind
+//! them, Primary+C copies the whole value of the frame on screen, and
+//! Primary+Enter is the renderer's `RasterKey::PrimaryEnter`, the
+//! screen's OK on a screen marked `with_ok()` (TA-23).
 //!
 //! # Commands (MUI-068)
 //!
@@ -76,7 +75,6 @@ use manyui_core::{
     has_menus, is_public_text, CommandIntent, Document, EntryIntent, ItemIntent, Labels, Select,
     SplitIntent, TextEdit, Widget,
 };
-use manyui_gate::Controller as _;
 use manyui_raster::{
     paste_keys, AccessTree, Clicks, ControllerGate, FocusCause, FontError, Fonts, FrameToken,
     GateError, GraphicalRenderer, HostActivation, MissingGlyphs, PixelRect, RasterKey,
@@ -92,7 +90,6 @@ use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
 
-mod caret;
 mod commands;
 
 /// Lines of body text assumed before any frame is presented.
@@ -339,19 +336,25 @@ pub struct Surface {
     /// The focused text entry of the state keys act on is a text area
     /// (MUI-059).
     area: bool,
-    /// Edits are in flight in the state keys act on, while a text area has
-    /// the focus: Primary+Enter waits for their answers.
-    in_flight: bool,
-    /// Primary+Enter in a text area, held while edits were in flight
-    /// (TA-23, MUI-048 §4): given by [`Surface::release_held`] once they
-    /// are answered, dropped by any other key.
-    held_ok: bool,
     /// The inserts of a paste into a text area not given yet (TA-13).
     pasting: Option<Paste>,
-    /// The caret of the focused text area in the frame on screen, in
-    /// physical pixels, where the window puts an input method's
-    /// candidates.
-    caret: Option<PixelRect>,
+    /// What was typed while a paste was under way, in order, given after
+    /// its inserts ([`Surface::release_held`]).
+    waiting: VecDeque<Waiting>,
+}
+
+/// At most this many keys, input method commits and inserts of assistive
+/// technology wait behind a paste: more than anyone types while one
+/// arrives, a frame per 64 KiB. Past it, what is typed does nothing.
+const MAX_WAITING: usize = 1024;
+
+/// Something typed while a paste was under way (MUI-059 TA-13), given in
+/// its turn once the paste's inserts are.
+#[derive(Debug)]
+enum Waiting {
+    Key(KeyEvent),
+    Commit(String),
+    Access(String, AccessAction),
 }
 
 /// The rest of a paste into a text area (MUI-059 TA-13): the inserts
@@ -422,10 +425,8 @@ impl Surface {
             platform: Platform::current(),
             commands: None,
             area: false,
-            in_flight: false,
-            held_ok: false,
             pasting: None,
-            caret: None,
+            waiting: VecDeque::new(),
         })
     }
 
@@ -816,7 +817,6 @@ impl Surface {
         }
         self.pending = None;
         self.queued = None;
-        self.held_ok = false;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
@@ -912,7 +912,6 @@ impl Surface {
             self.instruments = None;
             self.locale = None;
             self.commands = None;
-            self.caret = None;
             self.invalidate();
             return Err(PresentError::Platform);
         }
@@ -923,7 +922,6 @@ impl Surface {
             self.locale = None;
             self.commands = None;
             self.queued = None;
-            self.caret = None;
             return Ok(Presented::Background);
         }
         let Some((token, targets, access, instruments, locale, commands)) = self.pending.take()
@@ -937,7 +935,6 @@ impl Surface {
         self.instruments = Some(instruments);
         self.locale = Some(locale);
         self.commands = Some(commands);
-        self.caret = None;
         let Some(gate) = &mut self.gate else {
             return Ok(Presented::Again);
         };
@@ -945,7 +942,6 @@ impl Surface {
             Ok(()) => {
                 // The gate's controller is now the one this frame drew.
                 self.refresh_entry();
-                self.caret = self.area_caret();
                 Ok(Presented::Frame)
             }
             Err(error) => {
@@ -1007,7 +1003,24 @@ impl Surface {
     /// step: each gives [`Input::Split`] at once, without moving the
     /// focus. Anything else, a node without a target, or one not in the
     /// tree on screen, is [`Input::Ignored`].
+    ///
+    /// While a paste into a text area is under way (MUI-059 TA-13), an
+    /// insert waits behind its inserts, as typed text does, and every
+    /// other action does nothing: it names a place in the frame on screen,
+    /// which the rest of the paste moves, and would send the rest
+    /// elsewhere.
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
+        if self.pasting_now() {
+            return match action {
+                AccessAction::Insert(_) => self.wait(Waiting::Access(key.to_owned(), action)),
+                _ => Input::Ignored,
+            };
+        }
+        self.access_action_now(key, action)
+    }
+
+    /// [`Self::access_action`], now.
+    fn access_action_now(&mut self, key: &str, action: AccessAction) -> Input {
         self.queued = None;
         self.clicks.reset();
         let Some(node) = self.access.as_ref().and_then(|tree| tree.get(key)) else {
@@ -1129,7 +1142,7 @@ impl Surface {
         if !focused {
             return Input::Ignored;
         }
-        self.access_action(&key, action)
+        self.access_action_now(&key, action)
     }
 
     /// The pointer targets of the frame on screen.
@@ -1182,13 +1195,18 @@ impl Surface {
     /// TA-13, TA-30): line breaks made LF, each TAB one space, other
     /// controls removed, cut at grapheme clusters into inserts of at most
     /// `MAX_AREA_INSERT_BYTES`, the first given at once and each other
-    /// after a presented frame ([`Self::release_held`]); a key typed
-    /// meanwhile drops the rest. Primary+C copies the whole value of the
-    /// frame on screen as plain text (TA-31: there is no selection yet),
-    /// never Interrupt there, even on a PC; Control+Q stays Interrupt.
-    /// Primary+Enter is the screen's OK on a screen marked `with_ok()` that
-    /// holds no masked field (TA-23, MK-06), and nothing elsewhere: never a
-    /// line break. Tab and Shift+Tab leave the area, Escape is Back. Shift
+    /// after a presented frame ([`Self::release_held`]): the raster counts
+    /// one revision seen per edit, and the gate takes no key between a
+    /// revision shown and its frame presented. What is typed meanwhile,
+    /// keys, a held Primary+V's auto-repeat and an input method's text
+    /// alike, waits behind the rest and is given after it, in order; the
+    /// interrupt keys never wait, and a press does nothing
+    /// ([`Self::button`]). Primary+C copies the whole value of the frame
+    /// on screen as plain text (TA-31: there is no selection yet), never
+    /// Interrupt there, even on a PC; Control+Q stays Interrupt.
+    /// Primary+Enter is the renderer's `RasterKey::PrimaryEnter`, the
+    /// screen's OK on a screen marked `with_ok()` that holds no masked
+    /// field (TA-23, MK-06), and nothing elsewhere: never a line break. Tab and Shift+Tab leave the area, Escape is Back. Shift
     /// with a caret key, Primary+A, Primary+X, Primary+Z and Primary+Y give
     /// nothing until selections and undo come (TA-60).
     ///
@@ -1220,13 +1238,19 @@ impl Surface {
     /// falling to the entry. A command key the renderer refuses gives
     /// [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
-        let typed = event.key.is_some() || event.text.is_some() || event.command.is_some();
-        if typed && event.pressed && !event.synthetic {
-            // A key typed after a paste or a held Primary+Enter: the person
-            // has gone on (MUI-048 §4).
-            self.pasting = None;
-            self.held_ok = false;
+        // What the filter takes, typed while a paste is under way, waits
+        // behind its inserts (TA-13); the interrupt keys never wait.
+        let taken = event.pressed && !event.synthetic && !self.keys.composing();
+        let interrupt = event.key == Some(Key::Interrupt)
+            && !(self.area && self.keys.accept_area_edit(&event).is_some());
+        if taken && !interrupt && self.pasting_now() {
+            return self.wait(Waiting::Key(event));
         }
+        self.key_now(event)
+    }
+
+    /// [`Self::key`], now.
+    fn key_now(&mut self, event: KeyEvent) -> Input {
         if self.area {
             if let Some(edit) = self.keys.accept_area_edit(&event) {
                 self.queued = None;
@@ -1326,14 +1350,25 @@ impl Surface {
     /// [`Input::Entry`]. What it composed before is never an edit: only
     /// committed text is. [`Input::Ignored`] without a focused entry: the
     /// window allows an input method only while one has the focus, and
-    /// committed text is never the application's.
+    /// committed text is never the application's. While a paste into a
+    /// text area is under way, it waits behind the paste's inserts, as a
+    /// key does (TA-13).
     pub fn commit(&mut self, text: &str) -> Input {
         self.keys.set_composing(false);
         if self.entry.is_none() || text.is_empty() {
             return Input::Ignored;
         }
-        self.pasting = None;
-        self.held_ok = false;
+        if self.pasting_now() {
+            return self.wait(Waiting::Commit(text.to_owned()));
+        }
+        self.commit_now(text)
+    }
+
+    /// [`Self::commit`], now.
+    fn commit_now(&mut self, text: &str) -> Input {
+        if self.entry.is_none() || text.is_empty() {
+            return Input::Ignored;
+        }
         self.queued = None;
         self.clicks.reset();
         self.handle(RasterKey::Edit(TextEdit::Insert(text.to_owned())))
@@ -1358,24 +1393,19 @@ impl Surface {
         self.area
     }
 
-    /// The box of the focused text entry in the frame on screen, in
-    /// physical pixels of the window: where the window puts an input
-    /// method's candidates (`Window::set_ime_cursor_area`). For a text area
-    /// (MUI-059 TA-53), the caret's place on its row in that frame, about
-    /// 2 pixels wide and one row high, or the area's box when the frame does
-    /// not show the caret's row. `None` without a focused entry, or when
-    /// the frame on screen draws no box for it (scrolled out of view, or
-    /// drawn as text in a narrow column).
+    /// The caret of the focused text entry or text area in the frame on
+    /// screen, in physical pixels of the window: where the window puts an
+    /// input method's candidates (`Window::set_ime_cursor_area`, MUI-048
+    /// §5, MUI-059 TA-53). It is the bar the renderer drew
+    /// (`RasterPage::caret`), clipped to the field's box and its
+    /// scrolling area, so it agrees with the screen on a row that mixes
+    /// directions. `None` without a focused entry, and when the frame on
+    /// screen draws no caret for it: scrolled out of view, or an entry
+    /// drawn as text in a narrow column.
     #[must_use]
     pub fn focused_entry_rect(&self) -> Option<PixelRect> {
-        if self.area {
-            if let Some(caret) = self.caret {
-                return Some(caret);
-            }
-        }
-        let id = self.entry.as_deref()?;
-        let node = self.access.as_ref()?.get(&format!("widget:{id}"))?;
-        self.shown.as_ref()?.rect(node.target?)
+        self.entry.as_ref()?;
+        self.gate.as_ref()?.page()?.caret
     }
 
     /// The key held while edits were in flight (MUI-048 §4: Enter, or a
@@ -1406,42 +1436,81 @@ impl Surface {
     /// change, and otherwise gives [`Input::Ignored`] and leaves the gate
     /// as it was.
     ///
-    /// In a text area (MUI-059), it also gives Primary+Enter held while
-    /// edits were in flight, once they are answered, and otherwise the next
-    /// insert of a paste cut into several (TA-13), one per call, while that
-    /// area keeps the focus on that screen.
+    /// In a text area (MUI-059), it otherwise gives the next insert of a
+    /// paste cut into several (TA-13), one per call, while that area keeps
+    /// the focus on that screen; then, one at a time, what was typed while
+    /// the paste was under way ([`Self::key`], [`Self::commit`]), in the
+    /// order it was typed, each on the frame the one before it led to.
     pub fn release_held(&mut self) -> Input {
         if self.releases {
             return self.handle(RasterKey::ReleaseHeld);
         }
-        if self.held_ok && self.area && !self.in_flight {
-            self.held_ok = false;
-            return self.area_ok();
+        if let Some(input) = self.next_paste() {
+            return input;
         }
-        self.next_paste()
+        self.next_waiting()
+    }
+
+    /// Whether a paste into a text area is under way: inserts of it are
+    /// still to be given, or what was typed meanwhile still waits. What is
+    /// typed now waits behind them.
+    fn pasting_now(&self) -> bool {
+        self.pasting.is_some() || !self.waiting.is_empty()
+    }
+
+    /// `waiting` behind the paste under way; nothing past
+    /// [`MAX_WAITING`].
+    fn wait(&mut self, waiting: Waiting) -> Input {
+        if self.waiting.len() < MAX_WAITING {
+            self.waiting.push_back(waiting);
+        }
+        Input::Ignored
     }
 
     /// The next insert of a paste into a text area, while that area of
-    /// that screen has the focus; the rest is dropped otherwise.
-    fn next_paste(&mut self) -> Input {
-        let Some(mut paste) = self.pasting.take() else {
-            return Input::Ignored;
-        };
+    /// that screen has the focus; `None` when no insert is to be given,
+    /// and the rest is dropped when the focus or the screen changed, or an
+    /// insert was not taken: given after it, the rest would not follow the
+    /// text before it.
+    fn next_paste(&mut self) -> Option<Input> {
+        let mut paste = self.pasting.take()?;
         let screen = self.document().map(Document::screen_id);
         let focused = self.area
             && self.entry.as_deref() == Some(paste.widget.as_str())
             && screen == Some(paste.screen.as_str());
         if !focused {
-            return Input::Ignored;
+            return None;
         }
-        let Some(key) = paste.rest.pop_front() else {
-            return Input::Ignored;
-        };
+        let key = paste.rest.pop_front()?;
         let input = self.handle(key);
         if matches!(input, Input::Entry(_)) && !paste.rest.is_empty() {
             self.pasting = Some(paste);
         }
-        input
+        Some(input)
+    }
+
+    /// What waits behind a paste, in order, until one gives something:
+    /// after one that gives nothing there (Primary+V held down, say), the
+    /// next is given in the same call. A composition begun since does not
+    /// hold back a key typed before it.
+    fn next_waiting(&mut self) -> Input {
+        while let Some(waiting) = self.waiting.pop_front() {
+            let input = match waiting {
+                Waiting::Key(event) => {
+                    let composing = self.keys.composing();
+                    self.keys.set_composing(false);
+                    let input = self.key_now(event);
+                    self.keys.set_composing(composing);
+                    input
+                }
+                Waiting::Commit(text) => self.commit_now(&text),
+                Waiting::Access(key, action) => self.access_action_now(&key, action),
+            };
+            if input != Input::Ignored {
+                return input;
+            }
+        }
+        Input::Ignored
     }
 
     /// Primary+V in the focused text area (MUI-059 TA-30): the clipboard's
@@ -1510,10 +1579,17 @@ impl Surface {
         Input::Ignored
     }
 
-    /// Primary+Enter (TA-23, TA-23a): in a text area, the screen's OK
-    /// ([`Self::area_ok`]); in a text entry, Enter; only on a screen marked
-    /// `with_ok()` holding no masked field (MK-06), with no row menu open,
-    /// and nothing elsewhere.
+    /// Primary+Enter (TA-23, TA-23a): the renderer's
+    /// [`RasterKey::PrimaryEnter`], the act of Enter in a text entry, in a
+    /// text entry or area, never a line break; held while edits are in
+    /// flight, released by [`Self::release_held`], dropped by an edit or
+    /// a focus move. On a screen not marked `with_ok()`, one holding a
+    /// masked field (MK-06), with the row menu open, or outside a field,
+    /// the renderer gives nothing: the surface does not send it then, since
+    /// a key through the gate marks the state moved even when it gives
+    /// nothing, and Enter would then wait one more frame. The filter gives
+    /// it once per press, never on auto-repeat nor while an input method
+    /// composes (TA-53).
     fn primary_enter(&mut self) -> Input {
         let answers = self
             .document()
@@ -1521,92 +1597,7 @@ impl Surface {
         if !answers || self.menu || self.entry.is_none() {
             return Input::Ignored;
         }
-        if self.area {
-            self.area_ok()
-        } else {
-            self.handle(RasterKey::Activate)
-        }
-    }
-
-    /// Primary+Enter in a text area on a screen marked OK (TA-23): what OK
-    /// gives under the MUI-052 amendment, read from the frame on screen,
-    /// since the renderer makes its Enter a line break in an area and has
-    /// no key for this yet (`manyui-raster` 6281452).
-    ///
-    /// Held while edits are in flight, given by [`Self::release_held`].
-    /// Nothing unless a frame is presented and no key moved the focus
-    /// since ([`ControllerGate::can_act`]). Without choices,
-    /// [`Input::Confirm`]. With choices, the list's cursor when it is an
-    /// enabled option that answers OK (the first choice, or one the frame
-    /// on screen marks as OK's answer, KG-07) and the person has seen it
-    /// ([`HostActivation::can_act_on_choice`]); a cursor not seen is shown
-    /// first ([`HostActivation::reveal_focused_choice`], KG-08a, KG-08d),
-    /// and the next press acts. With no cursor, or one on a later choice
-    /// drawn as a button, it gives nothing: the renderer's step that puts
-    /// the cursor on the first choice cannot be reached from here.
-    fn area_ok(&mut self) -> Input {
-        if self.in_flight {
-            self.held_ok = true;
-            return Input::Ignored;
-        }
-        let Some(gate) = &mut self.gate else {
-            return Input::Ignored;
-        };
-        if !gate.can_act() {
-            return Input::Ignored;
-        }
-        let document = gate.document();
-        let screen = document.choice_screen();
-        if screen.choices.is_empty() {
-            self.redraw = true;
-            return Input::Confirm;
-        }
-        let Some(id) = gate.focused_choice().map(str::to_owned) else {
-            return Input::Ignored;
-        };
-        let Some(index) = screen.choices.iter().position(|choice| choice.id == id) else {
-            return Input::Ignored;
-        };
-        if !screen.choices[index].enabled || document.is_action(&id) {
-            return Input::Ignored;
-        }
-        let marked = self
-            .access
-            .as_ref()
-            .and_then(|tree| tree.get(&format!("choice:{id}")))
-            .is_some_and(|node| node.selected == Some(true));
-        if (index == 0 || marked) && gate.can_act_on_choice() {
-            self.redraw = true;
-            return Input::Select(Select {
-                screen_id: screen.id,
-                choice_id: id,
-            });
-        }
-        if gate.reveal_focused_choice() {
-            self.queued = None;
-            self.clicks.reset();
-            self.redraw = true;
-            self.refresh_entry();
-            return Input::Redraw;
-        }
-        Input::Ignored
-    }
-
-    /// The caret of the focused text area in the frame on screen, in
-    /// physical pixels (TA-53), found on the frame's pointer targets.
-    fn area_caret(&self) -> Option<PixelRect> {
-        if !self.area {
-            return None;
-        }
-        let id = self.entry.as_deref()?;
-        let node = self.access.as_ref()?.get(&format!("widget:{id}"))?;
-        let Some(Target::Entry { entry, .. }) = node.target else {
-            return None;
-        };
-        let targets = self.shown.as_ref()?;
-        let rect = targets.rect(node.target?)?;
-        let line = self.gate.as_ref()?.page()?.line;
-        caret::caret_rect(targets, entry, node.caret?, rect, line)
+        self.handle(RasterKey::PrimaryEnter)
     }
 
     /// Control+V in the focused text entry: the clipboard's text as one
@@ -1668,7 +1659,19 @@ impl Surface {
     /// a drag ([`Self::pointer_moved`]); the release after a drag ends it
     /// and gives its [`Input::Split`], never a click; after no drag, two
     /// clicks collapse the splitter's region (MUI-070 LR-27, LR-31).
+    ///
+    /// While a paste into a text area is under way (MUI-059 TA-13), a press
+    /// does nothing and the click under way is forgotten: a press names a
+    /// place in the frame on screen, which the rest of the paste moves, and
+    /// would send the rest elsewhere. Pressed again once the paste is in,
+    /// it acts. A release then only ends a splitter's drag.
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
+        if self.pasting_now() {
+            self.clicks.reset();
+            if pressed || self.drag.is_none() {
+                return Input::Ignored;
+            }
+        }
         let target = self.pointed();
         self.queued = None;
         if !pressed {
@@ -1800,7 +1803,6 @@ impl Surface {
         self.menu = state.menu;
         self.splitter = state.splitter;
         self.area = state.area;
-        self.in_flight = state.in_flight;
     }
 
     /// Before a document replaces the one shown: another screen forgets
@@ -1816,7 +1818,7 @@ impl Surface {
             self.queued = None;
             self.drag = None;
             self.pasting = None;
-            self.held_ok = false;
+            self.waiting.clear();
         }
     }
 
@@ -1872,7 +1874,6 @@ impl Surface {
         self.instruments = None;
         self.locale = None;
         self.commands = None;
-        self.caret = None;
         // A new canvas: no drag goes on from the old one. The splits are
         // the controller's, kept (MUI-070 LR-29).
         self.drag = None;
@@ -1900,8 +1901,6 @@ struct EntryState {
     splitter: bool,
     /// The focused text entry is a text area (MUI-059).
     area: bool,
-    /// Edits are in flight while a text area has the focus.
-    in_flight: bool,
 }
 
 /// The focused text entry of the state keys act on, whether
@@ -1934,19 +1933,12 @@ fn entry_state(gate: &mut ControllerGate) -> Option<EntryState> {
         let reached = matches!(given, Ok(outcome) if outcome != RasterOutcome::Continue);
         let focused = controller.focused_entry().map(str::to_owned);
         let area = controller.focused_area().is_some();
-        // In a text area Home is computed from the frame and held while
-        // edits are in flight, and only then (TA-21): held on this copy,
-        // it says some are, which the controller tells no other way.
-        let in_flight = area
-            && controller.handle(document, RasterKey::Top).is_ok()
-            && controller.held_key() == Some(&RasterKey::Top);
         state = Some(EntryState {
             focused,
             releases: released || reached,
             menu,
             splitter,
             area,
-            in_flight,
         });
         Err(())
     });

@@ -221,7 +221,9 @@ Delete, Left and Right edit; Up, Down, Page Up, Page Down, Home and End
 move the caret by the rows of the frame on screen; Control+Home and
 Control+End (Cmd on macOS) go to the start and end of the value.
 Control+V (Cmd+V) pastes the clipboard's plain text, line breaks made LF
-and each TAB one space, a long paste cut into several edits; Control+C
+and each TAB one space, a long paste cut into several edits, one per
+frame, what is typed meanwhile following it in order and a click doing
+nothing until it is in; Control+C
 (Cmd+C) copies the whole value, and never interrupts there; Control+Q
 does. Control+Enter (Cmd+Enter) never inserts a line break: on a screen
 marked `with_ok()` without a masked field it is OK, and elsewhere

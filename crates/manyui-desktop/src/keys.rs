@@ -114,7 +114,8 @@ pub enum Key {
     /// Alt (MUI-059 TA-23, TA-23a). In a text area or a text entry, the
     /// screen's OK on a screen marked `with_ok()` that holds no masked
     /// field; nothing elsewhere. Never a line break, and never
-    /// [`Key::Activate`].
+    /// [`Key::Activate`]: the renderer's [`RasterKey::PrimaryEnter`], once
+    /// per press ([`Key::repeats`]).
     PrimaryEnter,
     /// Primary+Home: in a text area or a text entry, the caret to the
     /// start of the value (TA-21); nothing elsewhere.
@@ -171,7 +172,7 @@ impl CaretKey {
 impl Key {
     /// The graphical controller's key, or `None` for a key left to the
     /// application (Left, Right, Backspace, Delete, Control+V, letters) or
-    /// to the surface (Primary+Enter, Primary+Home, Primary+End). Shift
+    /// to the surface's text entries (Primary+Home, Primary+End). Shift
     /// with a caret key is the key without Shift.
     #[must_use]
     pub fn raster(self) -> Option<RasterKey> {
@@ -184,6 +185,7 @@ impl Key {
             Key::Home => RasterKey::Top,
             Key::End => RasterKey::Bottom,
             Key::Activate => RasterKey::Activate,
+            Key::PrimaryEnter => RasterKey::PrimaryEnter,
             Key::NextZone => RasterKey::NextZone,
             Key::PreviousZone => RasterKey::PreviousZone,
             Key::Cancel => RasterKey::Cancel,
@@ -196,7 +198,6 @@ impl Key {
             | Key::Delete
             | Key::Paste
             | Key::Letter(_)
-            | Key::PrimaryEnter
             | Key::PrimaryHome
             | Key::PrimaryEnd => {
                 return None;
@@ -866,7 +867,8 @@ mod tests {
         // A PC's Super, a Mac's Control: nothing.
         let super_enter = decode(&named(NamedKey::Enter), ModifiersState::SUPER);
         assert_eq!(super_enter, None);
-        for key in [Key::PrimaryEnter, Key::PrimaryHome, Key::PrimaryEnd] {
+        assert_eq!(Key::PrimaryEnter.raster(), Some(RasterKey::PrimaryEnter));
+        for key in [Key::PrimaryHome, Key::PrimaryEnd] {
             assert_eq!(key.raster(), None, "{key:?}");
         }
         // Primary+Enter held down never acts again.

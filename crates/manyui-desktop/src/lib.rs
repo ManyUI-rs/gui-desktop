@@ -63,8 +63,10 @@
 //! and Up, Down, Page Up, Page Down, Home and End move the caret by the
 //! rows of the frame on screen, as `Caret(To(n))` bound to its revision.
 //! Primary+V pastes the clipboard's plain text as one or more inserts,
+//! one per presented frame, what is typed meanwhile waiting behind them;
 //! Primary+C copies the whole value, and Primary+Enter is the screen's
-//! OK on a screen marked `with_ok()` (TA-23), and nothing elsewhere.
+//! OK on a screen marked `with_ok()` (TA-23), and nothing elsewhere. An
+//! input method's candidates go by the caret the renderer drew.
 //! Selections, undo and marks come in stage 2: their keys give nothing.
 //!
 //! # Show, then act (KG-01, KG-08a..d)
@@ -172,7 +174,7 @@
 //! stand at the bottom left with OK leftmost, and the scroll bar is on the
 //! left; instruments stay physical. The window hard-codes no side: clicks
 //! are hit-tested against the frame's targets, the input method's area
-//! is the entry's box and assistive technology's bounds are the nodes',
+//! is the caret the frame drew and assistive technology's bounds are the nodes',
 //! all from the same mirrored layout.
 //!
 //! # Assistive technology
