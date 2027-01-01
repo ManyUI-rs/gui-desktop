@@ -703,6 +703,71 @@ fn in_a_text_entry_an_item_commands_key_falls_to_the_entry() {
     assert_eq!(surface.key(letter("d", CTRL)), tag);
 }
 
+/// SC-06a (draft), SC-08: on a PC, Control+C in a focused public text
+/// entry copies its whole value and gives no Interrupt and no intent, on
+/// a screen that declares Copy as on one that does not; Control+Q there
+/// still interrupts, and so does Control+C outside a field on the screen
+/// without Copy.
+#[test]
+fn control_c_in_a_public_entry_copies_with_and_without_copy_declared() {
+    #[derive(Clone, Default)]
+    struct Board(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl crate::clipboard::Clipboard for Board {
+        fn set_text(&mut self, text: &str) -> Result<(), crate::clipboard::ClipboardFailed> {
+            self.0.borrow_mut().push(text.into());
+            Ok(())
+        }
+        fn text(&mut self) -> Result<String, crate::clipboard::ClipboardFailed> {
+            Ok(String::new())
+        }
+    }
+    let entry = Widget::TextEntry {
+        id: "name".into(),
+        label: "Name".into(),
+        value: "notes.txt".into(),
+        caret: 0,
+        max_length: 63,
+        enabled: true,
+        error: None,
+    };
+    let rows = ["a".to_owned(), "b".to_owned()];
+    for declared in [true, false] {
+        let root = group(vec![table(&rows), entry.clone(), choice("help")]);
+        let mut doc = Document::new("files".into(), "Files".into(), root)
+            .unwrap()
+            .with_revision(1);
+        if declared {
+            let copy = StandardDecl {
+                command: StandardCommand::Copy,
+                enabled: true,
+                shortcut: None,
+            };
+            doc = doc.with_standard_commands("files", vec![copy]).unwrap();
+        }
+        let (mut surface, mut target) = shown_on(doc, Platform::Pc);
+        let board = Board::default();
+        surface.set_clipboard(Some(Box::new(board.clone())));
+        assert_eq!(surface.key(named(NamedKey::Tab, NONE)), Input::Redraw);
+        assert_eq!(surface.focused_entry(), Some("name"));
+        frame(&mut surface, &mut target);
+        assert_eq!(surface.key(letter("c", CTRL)), Input::Ignored, "{declared}");
+        assert_eq!(board.0.borrow().as_slice(), ["notes.txt"], "{declared}");
+        assert_eq!(surface.key(letter("q", CTRL)), Input::Interrupt);
+        // Off the entry: Copy where declared, Interrupt where not.
+        let back = named(NamedKey::Tab, SHIFT);
+        assert_eq!(surface.key(back), Input::Redraw);
+        assert_eq!(surface.focused_item(), Some(("files", "a")));
+        frame(&mut surface, &mut target);
+        let off = surface.key(letter("c", CTRL));
+        if declared {
+            assert_eq!(off, on(Some("a"), standard(StandardCommand::Copy), 1));
+        } else {
+            assert_eq!(off, Input::Interrupt);
+        }
+        assert_eq!(board.0.borrow().len(), 1, "the entry's copy only");
+    }
+}
+
 /// MUI-068 MK-06, MK-16a: a screen holding a slot binds nothing, whatever
 /// it declares, on either platform, so every key keeps its meaning; the
 /// same declarations without the slot bind their keys. The desktop never

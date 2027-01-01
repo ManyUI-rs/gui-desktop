@@ -205,7 +205,10 @@ inserts, and
 Backspace, Delete, Left, Right, Home and End are edits, all sent to the
 renderer, whose answer comes back as `Input::Entry` for the application
 to check and apply; Escape, Tab, Shift+Tab, Up, Down, Page Up and Down and
-the interrupt keep their meaning. Enter in a field answers only a screen
+Control+Q keep their meaning. Control+C (Cmd+C on macOS) copies the
+entry's whole value and never interrupts there, but on a screen holding a
+masked field, where it stays Interrupt; on macOS Control+C still
+interrupts. Enter in a field answers only a screen
 marked `with_ok()`, as OK does: with its first choice when it is enabled
 and not an action, or a choice the person put the cursor on; elsewhere it
 selects nothing (MUI-052). The input method is allowed
@@ -224,8 +227,8 @@ Control+V (Cmd+V) pastes the clipboard's plain text, line breaks made LF
 and each TAB one space, a long paste cut into several edits, one per
 frame, what is typed meanwhile following it in order and a click doing
 nothing until it is in; Control+C
-(Cmd+C) copies the whole value, and never interrupts there; Control+Q
-does. Control+Enter (Cmd+Enter) never inserts a line break: on a screen
+(Cmd+C) copies the whole value, and never interrupts there but beside a
+masked field; Control+Q does. Control+Enter (Cmd+Enter) never inserts a line break: on a screen
 marked `with_ok()` without a masked field it is OK, and elsewhere
 nothing. Tab and Shift+Tab leave the area, Escape is Back. Shift with a
 caret key, Control+A, X, Z and Y (Cmd) do nothing until selections and

@@ -11,11 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Text areas (MUI-059 stage 1, part 2b), on `manyui-raster`'s drawing,
   height, scrolling and keys (part 2a). **Pins:** `manyui-raster` at
-  `cadae24` (branch `area-host-api`, on `text-area-stage1`, in review:
-  `RasterKey::PrimaryEnter` and `RasterPage::caret`) and `manyui-core` and
+  `f3ad835` (branch `area-host-api`, on `text-area-stage1`, in review:
+  `RasterKey::PrimaryEnter`, `RasterPage::caret` and the KG-08d exemption
+  of a default cursor) and `manyui-core` and
   `manyui-gate` at `manyui-rs` main `03069fe`, which merges part 1; the
   lock holds one `manyui-core` and one `manyui-raster`. The pins move to
-  the merged mains once the raster's branches are merged. Every key below
+  the merged mains once the raster's `area-host-api` is merged. Every key below
   is tested on a PC and on a Mac where the platform changes it.
   - **Keys.** While a text area has the focus (`Surface::focused_entry`
     names it, `Surface::focused_area` is true), typed text and an input
@@ -69,6 +70,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another control or a bidirectional formatting character; in a text
     area Ctrl+C is never Interrupt, even on a PC, and Ctrl+Q stays
     Interrupt. Primary+X gives nothing.
+  - **Control+C in a public text entry (SC-06a (draft)).** On a PC
+    (Linux, Windows), Control+C in a focused text entry now copies its
+    whole value as drawn, as plain text, once per press, as in a text
+    area, whether or not the screen declares Copy, and gives no intent:
+    no longer `Input::Interrupt` there. Control+Q still interrupts. On
+    macOS Cmd+C copies in an entry, where it gave nothing, and Control+C
+    still interrupts. In a document holding a `SecretEntry` anywhere, no
+    field is copied and Control+C stays Interrupt, even in a public entry
+    and in a text area (MK-06, the guard of Primary+Enter); a masked field
+    takes no key, so Control+C there is Interrupt. Outside a text field
+    Control+C is unchanged: Interrupt, or Copy on a screen that declares
+    it (SC-06). The keys are decoded as before; the surface reads
+    Primary+C as Copy in a field.
   - **Input methods (TA-53).** Allowed while a text area has the focus,
     as for an entry, its purpose normal; only committed text is an
     insert, and keys during composition, Enter and Primary+Enter
@@ -104,7 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unchanged in an entry; keys, a second paste, a held Primary+V, an
     input method's commit and assistive technology's insert typed during
     a long paste given after it in order, and a press then doing nothing,
-    against a host applying each edit; a copy of the value; the deferred
+    against a host applying each edit; a copy of the value; Control+C
+    and Cmd+C copying a public entry, with and without Copy declared, and
+    an area, and Interrupt with a `SecretEntry` in the document, in a
+    masked field and outside a field, Control+Q interrupting (SC-08);
+    the deferred
     keys; an input method's commit; the caret drawn as the input method's
     place, in an area and an entry, none out of view; the AccessKit node, its runs, its caret, an incremental update
     read by AccessKit's consumer, and a caret set in a run.

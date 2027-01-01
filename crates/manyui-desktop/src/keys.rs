@@ -9,7 +9,8 @@
 //! The same keys as the text console and KMS: the arrows, Page Up and
 //! Down, Home and End move or scroll; Enter activates; Tab and Shift+Tab
 //! move between zones; Escape cancels; Control+C or Control+Q interrupts,
-//! on macOS too, where Cmd+Q is the system's Quit.
+//! on macOS too, where Cmd+Q is the system's Quit. In a public text entry
+//! or a text area, Control+C on a PC is Copy instead (see below).
 //! On a screen with layout regions (MUI-070), F6 and Shift+F6 move to the
 //! next and previous region, never on auto-repeat (LR-22); Control+F6 is
 //! left to the platform (LR-24).
@@ -21,7 +22,14 @@
 //! from the keyboard layout ([`decode_text`], any script, with AltGr or,
 //! on macOS, Option: text, never a shortcut, MUI-060 PF-06), is an insert,
 //! and Backspace, Delete, Left, Right, Home, End and Control+V are edits
-//! of that entry (see [`crate::Surface::key`]). Enter there answers only a
+//! of that entry (see [`crate::Surface::key`]). Primary+C copies its whole
+//! value (SC-06a (draft)): on a PC, Control+C is Copy there and never
+//! Interrupt, whether or not the screen declares Copy, and Control+Q still
+//! interrupts; on macOS, Cmd+C copies and Control+C still interrupts. In a
+//! document holding a `SecretEntry` anywhere, no field is copied and
+//! Control+C stays Interrupt, even in a public entry or a text area
+//! (MK-06), as the surface decides; a masked field itself never takes a
+//! key. Enter there answers only a
 //! screen marked `with_ok()`, as OK does, and otherwise selects nothing
 //! (MUI-052); Escape, Tab and the other keys keep their meaning. Outside an
 //! entry nothing changes: the
@@ -104,7 +112,10 @@ pub enum Key {
     NextRegion,
     /// Shift+F6: the previous layout region.
     PreviousRegion,
-    /// Control+C or Control+Q, on macOS too: leave the program.
+    /// Control+C or Control+Q, on macOS too: leave the program. In a
+    /// public text entry or a text area on a PC, Control+C is read as
+    /// Copy by the surface instead (SC-06a (draft)), but in a document
+    /// holding a `SecretEntry` (MK-06).
     Interrupt,
     /// An ASCII letter typed without Control, Alt or Super, in the case
     /// typed (`s` and `S` differ, as for sorting a table). The
@@ -410,6 +421,29 @@ pub(crate) enum EntryKey {
     Nothing,
 }
 
+/// Primary+C in a text entry or area, without Shift or Alt: Copy, the
+/// whole value; an auto-repeat of it does nothing (a held key copies
+/// once). Control+C on a PC, Cmd+C on macOS, whose Control+C is not
+/// Primary and still interrupts (MUI-059 TA-31, SC-06a (draft)). The
+/// surface does not read it so in a document holding a `SecretEntry`
+/// (MK-06).
+pub(crate) fn primary_c(event: &KeyEvent) -> Option<EntryKey> {
+    let Some(CommandKey::Shortcut(shortcut)) = event.command else {
+        return None;
+    };
+    let copy = shortcut.primary
+        && !shortcut.alt
+        && !shortcut.shift
+        && shortcut.key == ShortcutKey::Letter('c');
+    if !copy {
+        None
+    } else if event.repeat {
+        Some(EntryKey::Nothing)
+    } else {
+        Some(EntryKey::Copy)
+    }
+}
+
 /// Drops the keys the person did not mean for the screen shown (MUI-022).
 #[derive(Clone, Debug, Default)]
 pub struct KeyFilter {
@@ -460,12 +494,15 @@ impl KeyFilter {
 
     /// What `event` does while a text entry has the focus (MUI-048 §4),
     /// or `None` for a key that keeps its meaning there ([`Self::accept`]:
-    /// Enter, Escape, Tab, Up, Down, Page Up and Down, Control+C and Q).
+    /// Enter, Escape, Tab, Up, Down, Page Up and Down, Control+Q).
     /// The text a key typed is one insert; Backspace and Delete delete;
-    /// Left, Right, Home and End move the caret; Control+V pastes. Never
-    /// a release, a synthetic key or a key during composition, whose text
-    /// the input method commits; text, Backspace, Delete and the caret
-    /// keys repeat, Control+V does not.
+    /// Left, Right, Home and End move the caret; Control+V pastes, and
+    /// Primary+C copies the whole value (Control+C on a PC, never
+    /// Interrupt there; Cmd+C on macOS, where Control+C still interrupts:
+    /// SC-06a (draft)). Never a release, a
+    /// synthetic key or a key during composition, whose text the input
+    /// method commits; text, Backspace, Delete and the caret keys repeat,
+    /// Control+V and Primary+C do not.
     pub(crate) fn accept_edit(&self, event: &KeyEvent) -> Option<EntryKey> {
         if !event.pressed || event.synthetic || self.composing {
             return None;
@@ -473,6 +510,9 @@ impl KeyFilter {
         // Checked again: a host may build its events itself.
         if let Some(text) = event.text.as_deref().filter(|text| is_typed(text)) {
             return Some(EntryKey::Edit(TextEdit::Insert(text.to_owned())));
+        }
+        if let Some(copy) = primary_c(event) {
+            return Some(copy);
         }
         let edit = match event.key? {
             Key::Back => TextEdit::Backspace,
@@ -508,20 +548,13 @@ impl KeyFilter {
         if let Some(text) = event.text.as_deref().filter(|text| is_typed(text)) {
             return Some(EntryKey::Edit(TextEdit::Insert(text.to_owned())));
         }
+        if let Some(copy) = primary_c(event) {
+            return Some(copy);
+        }
         if let Some(CommandKey::Shortcut(shortcut)) = event.command {
-            if shortcut.primary && !shortcut.alt {
-                match shortcut.key {
-                    ShortcutKey::Letter('c') if !shortcut.shift && !event.repeat => {
-                        return Some(EntryKey::Copy);
-                    }
-                    ShortcutKey::Letter('c') if !shortcut.shift => {
-                        return Some(EntryKey::Nothing);
-                    }
-                    ShortcutKey::Letter('a' | 'x' | 'y' | 'z') => {
-                        return Some(EntryKey::Nothing);
-                    }
-                    _ => {}
-                }
+            let deferred = matches!(shortcut.key, ShortcutKey::Letter('a' | 'x' | 'y' | 'z'));
+            if shortcut.primary && !shortcut.alt && deferred {
+                return Some(EntryKey::Nothing);
             }
         }
         let edit = match event.key? {

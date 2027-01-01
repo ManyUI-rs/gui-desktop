@@ -734,6 +734,109 @@ fn primary_c_copies_the_whole_value_and_never_interrupts_in_an_area() {
     assert!(board.copied.borrow().is_empty());
 }
 
+/// SC-06a (draft), SC-08: on a PC, Control+C in a public text entry
+/// copies its whole value, as in a text area, and is never Interrupt;
+/// Control+Q still interrupts. On a Mac, Cmd+C copies and Control+C
+/// interrupts. In a document holding a `SecretEntry` anywhere, no field
+/// is copied and Control+C stays Interrupt (MK-06); in a masked field,
+/// and outside a field, Control+C is Interrupt as before. With Copy
+/// declared: `command_tests`.
+#[test]
+fn control_c_copies_a_public_entry_on_a_pc_and_cmd_c_on_a_mac() {
+    let control = ModifiersState::CONTROL;
+    for platform in PLATFORMS {
+        let copy = || letter("c", primary(platform), platform);
+        let quit = || letter("q", control, platform);
+        // In a text entry: the whole value, once per press.
+        let doc = document("form", vec![entry("subject", "Re: plans"), choice("send")])
+            .with_revision(1)
+            .with_ok();
+        let (mut surface, mut target) = shown_on(doc, platform);
+        assert_eq!(surface.focused_entry(), Some("subject"));
+        let board = Board::default();
+        surface.set_clipboard(Some(Box::new(board.clone())));
+        assert_eq!(surface.key(copy()), Input::Ignored, "{platform:?}");
+        assert_eq!(board.copied.borrow().as_slice(), ["Re: plans"]);
+        let mut held = copy();
+        held.repeat = true;
+        assert_eq!(surface.key(held), Input::Ignored);
+        assert_eq!(board.copied.borrow().len(), 1, "once per press");
+        assert_eq!(surface.key(quit()), Input::Interrupt, "{platform:?}");
+        // On a Mac, Control+C is not Primary: it still interrupts.
+        if platform == Platform::Mac {
+            assert_eq!(
+                surface.key(letter("c", control, platform)),
+                Input::Interrupt
+            );
+            assert_eq!(board.copied.borrow().len(), 1);
+        }
+        // Outside a field, Control+C is unchanged: Interrupt, no copy.
+        assert_eq!(surface.key(plain(NamedKey::Tab)), Input::Redraw);
+        assert_eq!(surface.focused_entry(), None);
+        frame(&mut surface, &mut target);
+        let outside = letter("c", control, platform);
+        assert_eq!(surface.key(outside), Input::Interrupt, "{platform:?}");
+        assert_eq!(board.copied.borrow().len(), 1);
+        // In a text area alike.
+        let (mut surface, _) = shown_on(reply(1, "Dear all,", true), platform);
+        let board = Board::default();
+        surface.set_clipboard(Some(Box::new(board.clone())));
+        assert_eq!(surface.key(copy()), Input::Ignored);
+        assert_eq!(board.copied.borrow().as_slice(), ["Dear all,"]);
+        assert_eq!(surface.key(quit()), Input::Interrupt);
+        // A SecretEntry anywhere in the document: Control+C stays
+        // Interrupt in the public entry and in the area, and nothing is
+        // copied; on a Mac, Cmd+C copies nothing (MK-06).
+        let secret = || Widget::SecretEntry {
+            id: "pass".into(),
+            label: "Passphrase".into(),
+            repeat: None,
+            length: 4,
+            cursor: true,
+        };
+        for field in [entry("user", "ada"), area("body", "Dear all,")] {
+            let doc = document("sign-in", vec![field, secret(), choice("go")])
+                .with_revision(1)
+                .with_ok();
+            let (mut surface, _) = shown_on(doc, platform);
+            assert!(surface.focused_entry().is_some());
+            let board = Board::default();
+            surface.set_clipboard(Some(Box::new(board.clone())));
+            let control_c = letter("c", control, platform);
+            assert_eq!(surface.key(control_c), Input::Interrupt, "{platform:?}");
+            let primary_c = match platform {
+                Platform::Mac => Input::Ignored,
+                _ => Input::Interrupt,
+            };
+            assert_eq!(surface.key(copy()), primary_c, "{platform:?}");
+            assert_eq!(surface.key(quit()), Input::Interrupt);
+            assert!(board.copied.borrow().is_empty(), "{platform:?}");
+            // Typing there is still the field's.
+            assert!(matches!(surface.key(typed("x")), Input::Entry(_)));
+        }
+        // In a masked field, which takes no key: Interrupt, no copy.
+        let doc = document("unlock", vec![secret()]).with_revision(1);
+        let (mut surface, _) = shown_on(doc, platform);
+        assert_eq!(surface.focused_entry(), None);
+        let board = Board::default();
+        surface.set_clipboard(Some(Box::new(board.clone())));
+        let masked = letter("c", control, platform);
+        assert_eq!(surface.key(masked), Input::Interrupt, "{platform:?}");
+        if platform == Platform::Mac {
+            // Cmd+C there is no key of this screen, which declares no Copy.
+            assert_eq!(surface.key(copy()), Input::Ignored);
+        }
+        assert!(board.copied.borrow().is_empty());
+    }
+    // The keys themselves are decoded as before: Control+C is Interrupt
+    // on both, Cmd+C no key on a Mac (its command is Copy's).
+    for platform in PLATFORMS {
+        let event = letter("c", control, platform);
+        assert_eq!(event.key, Some(Key::Interrupt), "{platform:?}");
+    }
+    assert_eq!(letter("c", ModifiersState::SUPER, Platform::Mac).key, None);
+}
+
 #[test]
 fn outside_an_area_shift_with_a_caret_key_is_the_key_alone() {
     let doc = document("form", vec![entry("subject", "ab")]).with_revision(1);

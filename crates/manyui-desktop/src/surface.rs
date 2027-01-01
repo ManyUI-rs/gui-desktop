@@ -85,7 +85,7 @@ use manyui_raster::{
 use crate::access::{AccessAction, Commands, Instruments, Locale};
 use crate::clipboard::{Clipboard, CopyError, UnsupportedText};
 use crate::damage::{copy_rects, DamageHistory};
-use crate::keys::{EntryKey, Key, KeyEvent, KeyFilter, Platform};
+use crate::keys::{primary_c, EntryKey, Key, KeyEvent, KeyFilter, Platform};
 use crate::scale::physical_mm;
 use crate::theme::Theme;
 use crate::wheel::Wheel;
@@ -251,7 +251,9 @@ pub enum Input {
     /// Escape, or the Back button: leave the screen.
     Cancel,
     /// Control+C or Control+Q; never Control+C on a screen that declares
-    /// Copy, where it is Copy (MUI-068 SC-06).
+    /// Copy, where it is Copy (MUI-068 SC-06), nor in a text entry or
+    /// area on a PC, where it copies the value (SC-06a (draft)), but in
+    /// a document holding a `SecretEntry` (MK-06).
     Interrupt,
     /// A key the controller does not take: Left, Right, Backspace, Delete,
     /// Control+V or a letter outside a text entry, and outside a tree,
@@ -1178,7 +1180,14 @@ impl Surface {
     /// held. A letter there is never [`Input::Key`]. Enter answers only a
     /// screen marked `with_ok()`, as OK does, and otherwise selects nothing
     /// (MUI-052); Escape is Back, Tab and Shift+Tab move the focus, and
-    /// Control+C and Control+Q interrupt, as elsewhere. Primary+Home and
+    /// Control+Q interrupts, as elsewhere. Primary+C (Control+C on a PC,
+    /// Cmd+C on macOS) copies the whole value as plain text, once per
+    /// press, whether or not the screen declares Copy, and gives no
+    /// intent: never Interrupt there (SC-06a (draft)); on macOS Control+C
+    /// still interrupts. In a document holding a `SecretEntry` anywhere,
+    /// Primary+C copies no field and Control+C stays Interrupt, even in a
+    /// public entry or a text area (MK-06). A masked field takes no key,
+    /// and Control+C there is Interrupt as on any screen. Primary+Home and
     /// Primary+End move the caret to the start and end of the value, as
     /// Home and End do there. Primary+Enter (Control+Enter, Cmd+Enter on
     /// macOS) does what Enter does on a screen marked `with_ok()` that
@@ -1222,8 +1231,9 @@ impl Surface {
     /// Paste's or Undo's key, gives [`Input::Command`]; Back's and
     /// Forward's give [`Input::Intent`]. Shift+F10 and the Menu key open
     /// the focused row's menu; while it is open, a key it does not take
-    /// does nothing (CM-17). Control+Q, and Control+C on a screen that
-    /// does not declare Copy, stay [`Input::Interrupt`], checked first; on
+    /// does nothing (CM-17). Control+Q, and outside a text entry or area
+    /// Control+C on a screen that does not declare Copy, stay
+    /// [`Input::Interrupt`], checked first; on
     /// a screen that declares Copy, Control+C is Copy, and nothing where
     /// Copy does not apply (SC-06). The renderer routes a command key
     /// with the core's `route_shortcut`, under the text console's rules
@@ -1241,31 +1251,40 @@ impl Surface {
         // What the filter takes, typed while a paste is under way, waits
         // behind its inserts (TA-13); the interrupt keys never wait.
         let taken = event.pressed && !event.synthetic && !self.keys.composing();
-        let interrupt = event.key == Some(Key::Interrupt)
-            && !(self.area && self.keys.accept_area_edit(&event).is_some());
+        let copies = self.area && self.keys.accept_area_edit(&event).is_some();
+        let interrupt = event.key == Some(Key::Interrupt) && (!copies || self.masked_copy(&event));
         if taken && !interrupt && self.pasting_now() {
             return self.wait(Waiting::Key(event));
         }
         self.key_now(event)
     }
 
+    /// Whether `event` is Primary+C in a document holding a `SecretEntry`
+    /// anywhere: no copy of a field then, not even of a public one, and
+    /// Control+C keeps its meaning, Interrupt (MK-06, SC-06a (draft)), as
+    /// Primary+Enter gives nothing there.
+    fn masked_copy(&self, event: &KeyEvent) -> bool {
+        primary_c(event).is_some() && self.document().is_some_and(Document::has_secret_entry)
+    }
+
     /// [`Self::key`], now.
     fn key_now(&mut self, event: KeyEvent) -> Input {
-        if self.area {
+        let masked_copy = self.masked_copy(&event);
+        if self.area && !masked_copy {
             if let Some(edit) = self.keys.accept_area_edit(&event) {
                 self.queued = None;
                 self.clicks.reset();
                 return match edit {
                     EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
                     EntryKey::Paste => self.paste_area(),
-                    EntryKey::Copy => self.copy_area(),
+                    EntryKey::Copy => self.copy_field(),
                     EntryKey::Nothing => Input::Ignored,
                 };
             }
         }
         // Outside a text area, Shift with a caret key is the key alone.
         let event = event.unshifted();
-        let edit = if self.entry.is_some() && !self.area {
+        let edit = if self.entry.is_some() && !self.area && !masked_copy {
             self.keys.accept_edit(&event)
         } else {
             None
@@ -1276,7 +1295,8 @@ impl Surface {
             return match edit {
                 EntryKey::Edit(edit) => self.handle(RasterKey::Edit(edit)),
                 EntryKey::Paste => self.paste(),
-                EntryKey::Copy | EntryKey::Nothing => Input::Ignored,
+                EntryKey::Copy => self.copy_field(),
+                EntryKey::Nothing => Input::Ignored,
             };
         }
         // Control+Q, and Control+C but where it is Copy, are Interrupt,
@@ -1545,13 +1565,17 @@ impl Surface {
         input
     }
 
-    /// Primary+C in the focused text area (MUI-059 TA-31): its whole value
-    /// as the frame on screen shows it, as plain text, LF line breaks (CR
-    /// LF on Windows, whose clipboard text ends each line so). Nothing
+    /// Primary+C in the focused text entry or text area (SC-06a (draft),
+    /// MUI-059 TA-31), in a document holding no `SecretEntry`
+    /// ([`Self::key`], MK-06): its whole value as the
+    /// frame on screen shows it, as plain text, an area's LF line breaks
+    /// CR LF on Windows, whose clipboard text ends each line so. Nothing
     /// when a line holds another control or a bidirectional formatting
     /// character ([`is_public_text`], as [`Self::copy_text`]), when the
-    /// value is empty, or without a clipboard. Never the application's.
-    fn copy_area(&mut self) -> Input {
+    /// value is empty, or without a clipboard. Never the application's,
+    /// never Interrupt. A masked field is never a focused entry, so never
+    /// copied.
+    fn copy_field(&mut self) -> Input {
         let Some(id) = self.entry.as_deref() else {
             return Input::Ignored;
         };
@@ -1559,7 +1583,7 @@ impl Surface {
             .access
             .as_ref()
             .and_then(|tree| tree.get(&format!("widget:{id}")))
-            .filter(|node| node.role == Role::MultilineTextInput)
+            .filter(|node| matches!(node.role, Role::TextInput | Role::MultilineTextInput))
             .and_then(|node| node.value.clone());
         let Some(value) = value.filter(|value| !value.is_empty()) else {
             return Input::Ignored;
