@@ -757,3 +757,48 @@ fn a_slot_screen_binds_nothing() {
         }
     }
 }
+
+/// MUI-052, CM-17: keys typed while the frame of the menu's state is not
+/// presented (a new theme) wait for it, but the menu's Enter behind them
+/// is dropped: it would choose an entry no frame showed focused, or an
+/// entry of a menu no frame showed open.
+#[test]
+fn the_menus_enter_behind_keys_waiting_for_a_frame_is_dropped() {
+    let dark = Theme {
+        dark: true,
+        accent: None,
+    };
+    let down = named(NamedKey::ArrowDown, NONE);
+    let enter = named(NamedKey::Enter, NONE);
+    // Cut on the row, Paste on the list (SC-03).
+    let entries = [
+        (1, Some("a"), StandardCommand::Cut),
+        (2, None, StandardCommand::Paste),
+    ];
+    for (downs, row, then) in entries {
+        let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+        assert_eq!(surface.key(named(NamedKey::F10, SHIFT)), Input::Redraw);
+        frame(&mut surface, &mut target);
+        surface.set_theme(dark);
+        for _ in 0..downs {
+            assert_eq!(surface.key(down.clone()), Input::Ignored);
+        }
+        assert_eq!(surface.key(enter.clone()), Input::Ignored);
+        assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+        assert!(!surface.keys_wait());
+        // The Downs moved in the menu; shown, its Enter chooses.
+        let chosen = on(row, standard(then), 1);
+        assert_eq!(surface.key(enter.clone()), chosen, "{downs} Down");
+    }
+    // The menu closed: the Menu key opens it on that frame, and the Enter
+    // after it gives nothing.
+    let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+    surface.set_theme(dark);
+    let menu_key = named(NamedKey::ContextMenu, NONE);
+    assert_eq!(surface.key(menu_key), Input::Ignored);
+    assert_eq!(surface.key(enter.clone()), Input::Ignored);
+    assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+    assert!(surface.accessibility().unwrap().get("menu").is_some());
+    let copy = on(Some("a"), standard(StandardCommand::Copy), 1);
+    assert_eq!(surface.key(enter), copy);
+}

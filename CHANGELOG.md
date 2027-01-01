@@ -586,6 +586,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keys typed faster than frames are no longer lost (MUI-022, MUI-048;
+  reported by MailClient on X11). A key or an input method's text that
+  arrived between the application's `show()` and the next presented
+  frame was refused by the gate (`GateError::NotOnScreen`) and given as
+  `Input::Refused`: typing in a text entry lost every key but one per
+  frame ("after" became "aftr"). Such a key now gives `Input::Ignored`
+  and waits: given by `Surface::release_held` after the frame, in order,
+  one per presented frame, through the gate and the renderer as if
+  pressed then (a held Enter, the KG-08a and KG-08d reveal first, edits
+  counted in flight); dropped when the host moves the focus or the
+  screen; a redraw asked while anything waits; at most `MAX_WAITING`;
+  the interrupt keys never wait; a press, and a secondary press, do
+  nothing meanwhile. This holds for every key, a list's arrows and Enter
+  included, not only a field's: a person's key never vanishes silently.
+  An insert of assistive technology waits the same way, as an input
+  method's text; its other actions do nothing meanwhile. Show, then act
+  (MUI-052): a key that acts (Enter, the row menu's Enter included, a
+  key the screen binds to a command) waits only if all of these hold,
+  checked when it is typed and again when it is given, and is dropped
+  otherwise, refused as the gate refused it, or `Input::Ignored` behind
+  keys that wait: everything waiting before it is an edit, an input
+  method's text or an insert, and nothing but edits was taken since the
+  last frame presented, so no key moved the focus, the zone or the row
+  menu (a Tab to Back or OK, a Down in the menu, the Menu key); no row
+  menu is open or opening; and the state keys act on aims it at the
+  same target as the frame on screen, the same kind (choice, row, OK,
+  Back, command), ID, label and enabled state, nothing counting as a
+  target; for Enter, the choice the frame marks as the answer (KG-07,
+  the dot, the row its accessibility tree gives as selected) is the same
+  too, compared between the frame it was typed on and the frame it is
+  given on (a revision that removes a disabled first choice, or makes an
+  action an ordinary choice, makes the cursor the answer with the same
+  ID, label and state). An event that means nothing (Control, Shift or
+  AltGr alone) never waits, nor does the auto-repeat of a key that does
+  not repeat (a held Enter): the window sends both, and they would stand
+  before the key that acts, as keys that are not edits. So "x" then
+  Enter in a text entry, with Send already enabled, still selects Send
+  on the frame of the answer to "x"; when "x" is what enables Send, the
+  Enter is dropped: the frame then shows Send enabled, and the next
+  press sends. A choice enabled or relabelled by a revision not
+  presented yet is never selected by an Enter typed before its frame. A
+  held key's auto-repeat does not wait while the same key already waits:
+  a held Down or Backspace moves one step per frame, and at most one
+  more once it is released. The queue is its own module
+  (`surface/waiting.rs`), as on the `text-area-desktop` branch. The gate
+  and the renderer are unchanged, and so are the pins. The defect dates
+  from the gate's first version (`manyui-gate` `d615274`): the surface
+  always gave that refusal to the host.
 - A wheel notch no longer loses the `need` one of its lines gives (MUI-026,
   MUI-027; reported by FileManager). `Surface::scroll` kept only the last
   line's input, so a `need` from the first or second of a notch's lines was

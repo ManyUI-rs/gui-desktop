@@ -15,7 +15,11 @@
 //! tested against. Keys and clicks therefore act only on the frame
 //! presented (MUI-022, MUI-052, MUI-053). On a desktop, `Ok` means the
 //! buffer was committed to the compositor: the closest point a client can
-//! observe.
+//! observe. A key typed between a document shown and its frame presented
+//! is not lost: it waits for that frame and acts on it
+//! ([`Surface::release_held`]), but a key that acts, such as Enter, waits
+//! only behind edits and while it aims at what the frame on screen shows
+//! (the `waiting` module); a click there does nothing.
 //!
 //! # Text entries (MUI-048)
 //!
@@ -57,6 +61,8 @@
 //! the rest, and sends nothing (LR-29): the split is the controller's,
 //! which a new canvas keeps.
 
+use std::collections::VecDeque;
+
 use manyui_core::{
     has_menus, is_public_text, CommandIntent, Document, EntryIntent, ItemIntent, Labels, Select,
     SplitIntent, TextEdit, Widget,
@@ -77,6 +83,9 @@ use crate::theme::Theme;
 use crate::wheel::Wheel;
 
 mod commands;
+mod waiting;
+
+use waiting::{ActView, FocusMark, Waiting};
 
 /// Lines of body text assumed before any frame is presented.
 const DEFAULT_LINE: u32 = 24;
@@ -244,7 +253,12 @@ pub enum Input {
     /// [`Surface::key`]). The application's.
     Key(Key),
     /// Refused by the gate: no frame matching the state is on screen yet,
-    /// or the focus moved since the frame presented. Nothing changed.
+    /// or the focus moved since the frame presented. Nothing changed. A
+    /// key, an input method's text or an insert of assistive technology
+    /// refused because no frame is on screen yet is not given so: it waits
+    /// for that frame, and [`Surface::release_held`] gives it then, but a
+    /// key that acts and may not wait ([`Surface::key`]); a press, or
+    /// another action of assistive technology, is.
     Refused(GateError),
 }
 
@@ -317,6 +331,20 @@ pub struct Surface {
     /// What the document drawn on screen declares of commands, published
     /// with its accessibility tree.
     commands: Option<Commands>,
+    /// What was typed before a frame was on screen, in order, given once
+    /// it may act (the `waiting` module).
+    waiting: VecDeque<Waiting>,
+    /// Where the focus was when the first of `waiting` was typed, then
+    /// where each one given left it: the host moving it elsewhere drops
+    /// the rest.
+    waiting_focus: Option<FocusMark>,
+    /// What the keys that act aim at in the frame on screen, kept when it
+    /// was presented: a key that acts waits only while the state keys act
+    /// on aims it at the same.
+    shown_view: Option<ActView>,
+    /// A key other than an edit was taken since the last frame presented:
+    /// a key that acts typed now may not wait.
+    moved_unseen: bool,
 }
 
 impl std::fmt::Debug for Surface {
@@ -376,6 +404,10 @@ impl Surface {
             drag: None,
             platform: Platform::current(),
             commands: None,
+            waiting: VecDeque::new(),
+            waiting_focus: None,
+            shown_view: None,
+            moved_unseen: false,
         })
     }
 
@@ -766,6 +798,7 @@ impl Surface {
         }
         self.pending = None;
         self.queued = None;
+        self.shown_view = None;
         self.clicks.reset();
         self.keys.reset();
         self.wheel.reset();
@@ -871,6 +904,7 @@ impl Surface {
             self.locale = None;
             self.commands = None;
             self.queued = None;
+            self.shown_view = None;
             return Ok(Presented::Background);
         }
         let Some((token, targets, access, instruments, locale, commands)) = self.pending.take()
@@ -891,6 +925,8 @@ impl Surface {
             Ok(()) => {
                 // The gate's controller is now the one this frame drew.
                 self.refresh_entry();
+                self.shown_view = self.state_view();
+                self.moved_unseen = false;
                 Ok(Presented::Frame)
             }
             Err(error) => {
@@ -952,7 +988,31 @@ impl Surface {
     /// step: each gives [`Input::Split`] at once, without moving the
     /// focus. Anything else, a node without a target, or one not in the
     /// tree on screen, is [`Input::Ignored`].
+    ///
+    /// An insert given before the frame of the state keys act on is on
+    /// screen, which the gate refuses, waits for that frame, as typed text
+    /// does ([`Self::release_held`]). While anything else waits, an insert
+    /// waits behind it, and every other action does nothing: it names a
+    /// place in the frame on screen, which what waits moves, and would send
+    /// what waits elsewhere.
     pub fn access_action(&mut self, key: &str, action: AccessAction) -> Input {
+        let insert = matches!(action, AccessAction::Insert(_));
+        if self.keys_wait() {
+            return if insert {
+                self.wait_access(key, action)
+            } else {
+                Input::Ignored
+            };
+        }
+        let input = self.access_action_now(key, action.clone());
+        if insert && input == Input::Refused(GateError::NotOnScreen) {
+            return self.wait_access(key, action);
+        }
+        input
+    }
+
+    /// [`Self::access_action`], now.
+    fn access_action_now(&mut self, key: &str, action: AccessAction) -> Input {
         self.queued = None;
         self.clicks.reset();
         let Some(node) = self.access.as_ref().and_then(|tree| tree.get(key)) else {
@@ -1074,7 +1134,7 @@ impl Surface {
         if !focused {
             return Input::Ignored;
         }
-        self.access_action(&key, action)
+        self.access_action_now(&key, action)
     }
 
     /// The pointer targets of the frame on screen.
@@ -1100,7 +1160,20 @@ impl Surface {
 
     /// A key event of the window. Releases, synthetic keys, keys during
     /// composition and repeats of keys that are not navigation keys are
-    /// ignored (MUI-022).
+    /// ignored (MUI-022). A key the gate refuses because the frame of the
+    /// state keys act on is not on screen yet (the application's answer
+    /// to the key before, not presented) gives [`Input::Ignored`] and
+    /// waits: [`Self::release_held`] gives it after that frame, and every
+    /// key typed meanwhile after it, in order. A key that acts (Enter, the
+    /// row menu's Enter included, a command's key) waits only behind
+    /// edits, with no row menu open or opening, and while the state keys
+    /// act on aims it at the same target as the frame on screen (the
+    /// `waiting` module); otherwise it stays refused, or gives
+    /// [`Input::Ignored`] behind keys that wait. An event that means
+    /// nothing (a modifier alone) never waits, nor does the auto-repeat of
+    /// a key that does not repeat (a held Enter), or of a key that already
+    /// waits. The interrupt keys never wait, and a press does nothing
+    /// while keys wait.
     ///
     /// While a text entry has the focus ([`Self::focused_entry`], MUI-048
     /// §4), the text the key typed ([`KeyEvent::text`], any script) is
@@ -1140,6 +1213,26 @@ impl Surface {
     /// falling to the entry. A command key the renderer refuses gives
     /// [`Input::Ignored`] and a redraw.
     pub fn key(&mut self, event: KeyEvent) -> Input {
+        // What the filter takes, typed while keys wait, waits behind them;
+        // the interrupt keys never wait.
+        let taken = event.pressed && !event.synthetic && !self.keys.composing();
+        let interrupt = event.key == Some(Key::Interrupt);
+        if taken && !interrupt && self.keys_wait() {
+            return self.wait_key(event, Input::Ignored);
+        }
+        let input = self.key_now(event.clone());
+        if taken && input == Input::Refused(GateError::NotOnScreen) {
+            // Typed before the frame of the state keys act on is on screen
+            // (the host's answer to the key before, say): it waits for that
+            // frame, instead of being lost, unless it acts and may not wait,
+            // and then stays refused. The gate changed nothing.
+            return self.wait_key(event, input);
+        }
+        input
+    }
+
+    /// [`Self::key`], now.
+    fn key_now(&mut self, event: KeyEvent) -> Input {
         let edit = if self.entry.is_some() {
             self.keys.accept_edit(&event)
         } else {
@@ -1219,9 +1312,26 @@ impl Surface {
     /// [`Input::Entry`]. What it composed before is never an edit: only
     /// committed text is. [`Input::Ignored`] without a focused entry: the
     /// window allows an input method only while one has the focus, and
-    /// committed text is never the application's.
+    /// committed text is never the application's. Given before the frame
+    /// of the state keys act on is on screen, or while keys wait, it waits,
+    /// as a key does.
     pub fn commit(&mut self, text: &str) -> Input {
         self.keys.set_composing(false);
+        if self.entry.is_none() || text.is_empty() {
+            return Input::Ignored;
+        }
+        if self.keys_wait() {
+            return self.wait(Waiting::Commit(text.to_owned()));
+        }
+        match self.commit_now(text) {
+            // Before the frame of the state keys act on: it waits, as a key.
+            Input::Refused(GateError::NotOnScreen) => self.wait(Waiting::Commit(text.to_owned())),
+            input => input,
+        }
+    }
+
+    /// [`Self::commit`], now.
+    fn commit_now(&mut self, text: &str) -> Input {
         if self.entry.is_none() || text.is_empty() {
             return Input::Ignored;
         }
@@ -1280,11 +1390,44 @@ impl Surface {
     /// something, as read on a copy of the gate's controller after every
     /// change, and otherwise gives [`Input::Ignored`] and leaves the gate
     /// as it was.
+    ///
+    /// Then, one at a time, what waits ([`Self::key`], [`Self::commit`],
+    /// [`Self::access_action`]): any key, input method's text or insert of
+    /// assistive technology given before the frame of the state keys act
+    /// on was on screen (the host's answer to the key before it not
+    /// presented yet), which the gate refuses (`GateError::NotOnScreen`)
+    /// and would otherwise lose. In the order typed, each on the frame the
+    /// one before it led to, through the gate and the renderer's rules as
+    /// if pressed then: a held Enter, the KG-08a and KG-08d reveal first,
+    /// an edit's count in flight. A key that acts (Enter, the row menu's
+    /// Enter included, a command's key) is checked again before it is
+    /// given, and dropped unless only edits were taken since the frame
+    /// presented, no row menu is open, and it aims at the target it aimed
+    /// at in the frame the person saw when typing it: same kind, ID, label
+    /// and enabled state, and for Enter the same answer marked (the
+    /// `waiting` module). It was pressed for that target, and MUI-052 acts
+    /// only on what a frame showed.
+    ///
+    /// When the host moves the focus or the screen meanwhile (a revision
+    /// that disables or removes the entry, say), everything waiting is
+    /// dropped: typed for where the focus was, it would go to whatever has
+    /// it now. The focus the waiting keys move themselves (Tab) is theirs.
+    /// While anything is left, the surface asks for a redraw
+    /// ([`Self::needs_redraw`]), so that a next frame comes, and with it
+    /// the next call, even when the host answers with nothing.
     pub fn release_held(&mut self) -> Input {
-        if !self.releases {
-            return Input::Ignored;
+        let input = self.release_next();
+        if self.keys_wait() {
+            self.redraw = true;
         }
-        self.handle(RasterKey::ReleaseHeld)
+        input
+    }
+
+    fn release_next(&mut self) -> Input {
+        if self.releases {
+            return self.handle(RasterKey::ReleaseHeld);
+        }
+        self.next_waiting()
     }
 
     /// Control+V in the focused text entry: the clipboard's text as one
@@ -1346,7 +1489,19 @@ impl Surface {
     /// a drag ([`Self::pointer_moved`]); the release after a drag ends it
     /// and gives its [`Input::Split`], never a click; after no drag, two
     /// clicks collapse the splitter's region (MUI-070 LR-27, LR-31).
+    ///
+    /// While keys wait ([`Self::key`]), a press does nothing and the click
+    /// under way is forgotten: a press names a place in the frame on
+    /// screen, which what waits moves, and would send what waits elsewhere.
+    /// Pressed again once nothing waits, it acts. A release then only ends
+    /// a splitter's drag.
     pub fn button(&mut self, pressed: bool, now_ms: u64) -> Input {
+        if self.keys_wait() {
+            self.clicks.reset();
+            if pressed || self.drag.is_none() {
+                return Input::Ignored;
+            }
+        }
         let target = self.pointed();
         self.queued = None;
         if !pressed {
@@ -1420,43 +1575,50 @@ impl Surface {
                 _ => Input::Ignored,
             };
         };
+        let edit = matches!(key, RasterKey::Edit(_));
         let input = match gate.handle(key) {
-            Ok(outcome) => match outcome {
-                RasterOutcome::Cancel => Input::Cancel,
-                RasterOutcome::Interrupt => Input::Interrupt,
-                RasterOutcome::Continue => {
-                    self.redraw = true;
-                    Input::Redraw
+            Ok(outcome) => {
+                if !edit && !matches!(outcome, RasterOutcome::Entry(_)) {
+                    // Taken, and not an edit: what the person saw moved.
+                    self.moved_unseen = true;
                 }
-                RasterOutcome::Select(select) => {
-                    self.redraw = true;
-                    Input::Select(select)
+                match outcome {
+                    RasterOutcome::Cancel => Input::Cancel,
+                    RasterOutcome::Interrupt => Input::Interrupt,
+                    RasterOutcome::Continue => {
+                        self.redraw = true;
+                        Input::Redraw
+                    }
+                    RasterOutcome::Select(select) => {
+                        self.redraw = true;
+                        Input::Select(select)
+                    }
+                    RasterOutcome::Confirm => {
+                        self.redraw = true;
+                        Input::Confirm
+                    }
+                    RasterOutcome::Intent(intent) => {
+                        self.redraw = true;
+                        Input::Intent(intent)
+                    }
+                    RasterOutcome::Entry(intent) => {
+                        self.redraw = true;
+                        Input::Entry(intent)
+                    }
+                    RasterOutcome::Command(intent) => {
+                        self.redraw = true;
+                        Input::Command(intent)
+                    }
+                    RasterOutcome::Split(intent) => {
+                        self.redraw = true;
+                        Input::Split(intent)
+                    }
+                    _ => {
+                        self.redraw = true;
+                        Input::Redraw
+                    }
                 }
-                RasterOutcome::Confirm => {
-                    self.redraw = true;
-                    Input::Confirm
-                }
-                RasterOutcome::Intent(intent) => {
-                    self.redraw = true;
-                    Input::Intent(intent)
-                }
-                RasterOutcome::Entry(intent) => {
-                    self.redraw = true;
-                    Input::Entry(intent)
-                }
-                RasterOutcome::Command(intent) => {
-                    self.redraw = true;
-                    Input::Command(intent)
-                }
-                RasterOutcome::Split(intent) => {
-                    self.redraw = true;
-                    Input::Split(intent)
-                }
-                _ => {
-                    self.redraw = true;
-                    Input::Redraw
-                }
-            },
+            }
             Err(error) => return Input::Refused(error),
         };
         self.refresh_entry();
@@ -1491,6 +1653,7 @@ impl Surface {
             self.wheel.reset();
             self.queued = None;
             self.drag = None;
+            self.drop_waiting();
         }
     }
 
@@ -1676,3 +1839,5 @@ mod region_tests;
 mod stroke_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod waiting_tests;
