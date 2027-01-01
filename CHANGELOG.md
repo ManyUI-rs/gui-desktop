@@ -457,6 +457,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `deny.toml` sets `unmaintained = "all"`: `cargo deny check` reports
+  every unmaintained crate, the dependencies' too, where cargo-deny 0.22
+  reports the workspace's alone by default. It ignores, by ID and with a
+  reason, only RUSTSEC-2026-0370 (`zvariant`), RUSTSEC-2026-0371
+  (`zbus_names`) and RUSTSEC-2026-0372 (`zvariant_derive`): pulled in by
+  `accesskit` and `atspi` (the Linux accessibility bridge), with no
+  maintained version; to revisit when `accesskit` or `atspi` move off
+  them, or by 2027-04-01. Any other advisory still fails.
 - `zbus` and `zbus_macros` 5.19.3 in `Cargo.lock` (were 5.19.2), through
   `accesskit_unix` and `atspi`, for RUSTSEC-2026-0752 (a deadlock can
   stop a D-Bus service from answering calls). The manifests and the pins
