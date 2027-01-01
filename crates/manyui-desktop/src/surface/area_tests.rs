@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::tests::{choice, document, frame, Memory};
 use super::*;
-use manyui_core::{CaretMove, MAX_AREA_INSERT_BYTES, MAX_INSERT_BYTES};
+use manyui_core::{CaretMove, Choice, MAX_AREA_INSERT_BYTES, MAX_INSERT_BYTES};
 use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use accesskit_consumer::{NodeRef, TreeChangeHandler as ChangeHandler};
@@ -1174,6 +1174,131 @@ fn a_held_key_never_runs_ahead_of_the_frames() {
         assert!(after <= 1, "{held:?}: {after} steps after the key went up");
         assert!(!surface.keys_wait());
         assert!(editor.given.is_empty(), "{:?}", editor.given);
+    }
+}
+
+/// `event` let go, as the window sends it, with `modifiers` still held.
+fn released(mut event: KeyEvent) -> KeyEvent {
+    event.pressed = false;
+    event
+}
+
+#[test]
+fn modifiers_alone_never_stand_before_a_key_that_acts() {
+    // The events the window sends, modifiers down and up included, typed
+    // after "x" and "y", before the frame of the answer to "x", so behind
+    // "y", which waits; Send enabled: Control, Shift or AltGr alone means
+    // nothing, and never stops the Primary+Enter or the Enter after it
+    // from waiting.
+    const CTRL: ModifiersState = ModifiersState::CONTROL;
+    const SHIFT: ModifiersState = ModifiersState::SHIFT;
+    const NONE: ModifiersState = ModifiersState::empty();
+    let pc = Platform::Pc;
+    let control = named(NamedKey::Control, CTRL, pc);
+    let shift = named(NamedKey::Shift, SHIFT, pc);
+    let altgr = named(NamedKey::AltGraph, NONE, pc);
+    let send = named(NamedKey::Enter, CTRL, pc);
+    let enter = plain(NamedKey::Enter);
+    let capital = vec![
+        shift.clone(),
+        letter("X", SHIFT, pc),
+        released(named(NamedKey::Shift, NONE, pc)),
+    ];
+    let euro = vec![altgr.clone(), letter("\u{20ac}", NONE, pc), released(altgr)];
+    let cases: Vec<(bool, Vec<KeyEvent>, &str)> = vec![
+        // In the area, Primary+Enter is the screen's OK.
+        (false, vec![send.clone()], "xy"),
+        (false, vec![control.clone(), send.clone()], "xy"),
+        (
+            false,
+            [capital.clone(), vec![control.clone(), send.clone()]].concat(),
+            "xyX",
+        ),
+        // In a text entry, Enter is.
+        (true, [capital, vec![enter.clone()]].concat(), "xyX"),
+        (true, [euro, vec![enter.clone()]].concat(), "xy\u{20ac}"),
+    ];
+    for (single, events, typed_in) in cases {
+        let mut editor = Editor::new(vec!["send"]);
+        editor.single = single;
+        let (mut surface, mut target) = shown(editor.document());
+        let input = surface.key(typed("x"));
+        editor.input(&mut surface, input);
+        assert_eq!(surface.key(typed("y")), Input::Ignored);
+        for event in events {
+            for event in [event.clone(), released(event)] {
+                assert_eq!(surface.key(event), Input::Ignored, "{typed_in}");
+            }
+        }
+        assert!(surface.keys_wait(), "{typed_in}");
+        run_window(&mut surface, &mut target, &mut editor);
+        assert_eq!(&*editor.value, typed_in);
+        assert_eq!(editor.given, [chosen("send")], "{typed_in}");
+        assert!(!surface.keys_wait());
+    }
+    // A held Enter's auto-repeat does not wait either: one select.
+    let mut editor = Editor::new(vec!["send"]);
+    editor.single = true;
+    let (mut surface, mut target) = shown(editor.document());
+    let input = surface.key(typed("x"));
+    editor.input(&mut surface, input);
+    assert_eq!(surface.key(enter.clone()), Input::Ignored);
+    let mut held = enter;
+    held.repeat = true;
+    for _ in 0..3 {
+        assert_eq!(surface.key(held.clone()), Input::Ignored);
+    }
+    run_window(&mut surface, &mut target, &mut editor);
+    assert_eq!(editor.given, [chosen("send")]);
+}
+
+/// The screen `reply`: the entry `body`, then `choices`, marked OK.
+fn entry_with(choices: Vec<Widget>, revision: u64) -> Document {
+    let mut children = vec![entry("body", "")];
+    children.extend(choices);
+    document("reply", children)
+        .with_revision(revision)
+        .with_ok()
+}
+
+/// Whether the frame on screen marks `choice` as the answer (KG-07).
+fn marked(surface: &Surface, choice: &str) -> bool {
+    let key = format!("choice:{choice}");
+    let node = surface.accessibility().unwrap().get(&key).unwrap();
+    node.selected == Some(true)
+}
+
+#[test]
+fn an_enter_before_the_frame_that_makes_the_cursor_the_answer_is_dropped() {
+    // MUI-052, KG-07: Enter in the entry of a screen marked OK, typed
+    // between a revision and its frame. The cursor keeps its ID, label and
+    // state, but the frame on screen marks no answer, and Enter there
+    // takes nothing: it is dropped, and acts once a frame shows the dot.
+    let option = |id: &str, label: &str, enabled| {
+        Widget::Choice(Choice {
+            id: id.into(),
+            label: label.into(),
+            enabled,
+        })
+    };
+    let erase = || option("b", "Erase", true);
+    // The cursor on "b", not the first choice: no answer, until the
+    // revision removes "a".
+    let before = entry_with(vec![option("a", "Keep", false), erase()], 1);
+    let after = entry_with(vec![erase()], 2);
+    // "b", an action, is no answer, until the revision makes it a choice.
+    let action = entry_with(vec![erase()], 1).with_action("b").unwrap();
+    let choice = entry_with(vec![erase()], 2);
+    for (before, after) in [(before, after), (action, choice)] {
+        let (mut surface, mut target) = shown(before);
+        assert_eq!(surface.focused_entry(), Some("body"));
+        assert!(!marked(&surface, "b"));
+        surface.show(after).unwrap();
+        assert_eq!(surface.key(plain(NamedKey::Enter)), Input::Ignored);
+        assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+        assert!(marked(&surface, "b"));
+        assert!(!surface.keys_wait());
+        assert_eq!(surface.key(plain(NamedKey::Enter)), chosen("b"));
     }
 }
 

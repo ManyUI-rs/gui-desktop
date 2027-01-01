@@ -25,7 +25,17 @@
 //! - no row menu is open or opening;
 //! - it aims at the same target as in the frame on screen ([`Aim`]): the
 //!   same kind (choice, row, OK, Back, command), the same ID, label and
-//!   enabled state; nothing is a target too.
+//!   enabled state; nothing is a target too. For Enter and Primary+Enter,
+//!   the choice the frame marks as the answer (KG-07, the dot: the row
+//!   its accessibility tree gives as selected) is the same too, read from
+//!   the frame on screen when the key is typed and from the frame
+//!   presented when it is given, since the state keys act on has no tree
+//!   before its frame is drawn.
+//!
+//! An event that means nothing (Control, Shift or AltGr alone: no key, no
+//! command, no text), and the auto-repeat of a key that does not repeat
+//! (a held Enter), never wait: they would only stand before a key that
+//! acts as keys that are not edits.
 //!
 //! So "x" then Enter, with Send already enabled, selects Send on the frame
 //! of the answer to "x"; but "x" then Primary+Enter, when "x" is what
@@ -66,7 +76,7 @@ pub(super) enum Waiting {
     Key {
         event: KeyEvent,
         edit: bool,
-        acts: Option<(Acting, Aim)>,
+        acts: Option<Acts>,
     },
     /// An input method's text, an edit.
     Commit(String),
@@ -119,6 +129,17 @@ pub(super) struct FocusMark {
     entry: Option<String>,
     choice: Option<String>,
     item: Option<(String, String)>,
+}
+
+/// How a key that waits acts, and on what, in the frame on screen when
+/// it was typed.
+#[derive(Clone, Debug)]
+pub(super) struct Acts {
+    acting: Acting,
+    aim: Aim,
+    /// For Enter and Primary+Enter, the choice that frame marks as the
+    /// answer ([`Surface::answering`]).
+    answer: Option<String>,
 }
 
 /// How a key acts.
@@ -462,22 +483,52 @@ impl Surface {
     }
 
     /// `event`, a key taken while keys wait or refused before a frame is
-    /// on screen: it waits, unless it is an auto-repeat of a key that
-    /// already waits, which does nothing, or a key that acts and may not
-    /// wait ([`Self::aim_to_wait`]), which gives `dropped`.
+    /// on screen: it waits, unless it means nothing (a modifier alone), is
+    /// the auto-repeat of a key that does not repeat (a held Enter) or of
+    /// a key that already waits, which do nothing, or is a key that acts
+    /// and may not wait ([`Self::aim_to_wait`]), which gives `dropped`.
     pub(super) fn wait_key(&mut self, event: KeyEvent, dropped: Input) -> Input {
-        if event.repeat && self.waiting.iter().any(|waiting| waiting.is_key(&event)) {
+        if event.key.is_none() && event.command.is_none() && event.text.is_none() {
             return Input::Ignored;
         }
         let edit = self.edits(&event);
+        if event.repeat && !edit && !event.key.is_some_and(Key::repeats) {
+            return Input::Ignored;
+        }
+        if event.repeat && self.waiting.iter().any(|waiting| waiting.is_key(&event)) {
+            return Input::Ignored;
+        }
         let acts = match self.acting(&event) {
             None => None,
             Some(acting) => match self.aim_to_wait(acting) {
-                Some(aim) => Some((acting, aim)),
+                Some(aim) => Some(Acts {
+                    acting,
+                    aim,
+                    answer: self.answer_for(acting),
+                }),
                 None => return dropped,
             },
         };
         self.wait(Waiting::Key { event, edit, acts })
+    }
+
+    /// The choice the frame on screen marks as the answer of OK and of
+    /// Enter in a text entry (KG-07, the dot): the one its accessibility
+    /// tree gives as selected.
+    fn answering(&self) -> Option<String> {
+        self.access.as_ref()?.nodes().iter().find_map(|node| {
+            let id = node.key.strip_prefix("choice:")?;
+            (node.selected == Some(true)).then(|| id.to_owned())
+        })
+    }
+
+    /// [`Self::answering`] for a key acting as `acting`: Enter and
+    /// Primary+Enter only, which OK's answer changes.
+    fn answer_for(&self, acting: Acting) -> Option<String> {
+        match acting {
+            Acting::Enter | Acting::PrimaryEnter => self.answering(),
+            Acting::Command(_) => None,
+        }
     }
 
     /// An insert of assistive technology into `key`, waiting as typed
@@ -509,22 +560,26 @@ impl Surface {
 
     /// Whether `event`, which waited, may be given now: if it acts now, it
     /// acted as it does when typed, aimed at what it aims at now, nothing
-    /// but edits was taken since the frame presented, and no row menu is
-    /// open.
-    fn still_aims(&mut self, event: &KeyEvent, acts: Option<&(Acting, Aim)>) -> bool {
+    /// but edits was taken since the frame presented, no row menu is open,
+    /// and the frame presented, the state's, marks the same answer as the
+    /// frame it was typed on.
+    fn still_aims(&mut self, event: &KeyEvent, acts: Option<&Acts>) -> bool {
         let Some(acting) = self.acting(event) else {
             return acts.is_none();
         };
-        let Some((was, aim)) = acts else {
+        let Some(acts) = acts else {
             return false;
         };
-        if acting != *was || self.moved_unseen || self.menu {
+        if acting != acts.acting || self.moved_unseen || self.menu {
+            return false;
+        }
+        if self.answer_for(acting) != acts.answer {
             return false;
         }
         let platform = self.platform.key_platform();
         self.state_view()
             .filter(|view| !view.menu)
-            .is_some_and(|view| view.aim(acting, platform) == *aim)
+            .is_some_and(|view| view.aim(acting, platform) == acts.aim)
     }
 
     /// `waiting` behind what waits already; nothing past [`MAX_WAITING`].

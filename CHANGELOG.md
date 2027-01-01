@@ -771,7 +771,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Menu key); no row menu is open or opening; and the state keys act on
   aims it at the same target as the frame on screen, the same kind
   (choice, row, OK, Back, command), ID, label and enabled state, nothing
-  counting as a target. So "x" then Enter, with Send already enabled,
+  counting as a target; for Enter and Primary+Enter, the choice the
+  frame marks as the answer (KG-07, the dot, the row its accessibility
+  tree gives as selected) is the same too, compared between the frame
+  it was typed on and the frame it is given on (a revision that removes
+  a disabled first choice, or makes an action an ordinary choice, makes
+  the cursor the answer with the same ID, label and state). An event that
+  means nothing (Control, Shift or AltGr alone) never waits, nor does
+  the auto-repeat of a key that does not repeat (a held Enter): the
+  window sends both, and they would stand before the key that acts, as
+  keys that are not edits. So "x" then Enter, with Send already enabled,
   still selects Send on the frame of the answer to "x"; "x" then
   Primary+Enter, when "x" is what enables Send, is dropped: the frame
   then shows Send enabled, and the next press sends. A choice enabled or

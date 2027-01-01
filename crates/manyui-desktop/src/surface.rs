@@ -1193,9 +1193,11 @@ impl Surface {
     /// command's key) waits only behind edits, with no row menu open or
     /// opening, and while the state keys act on aims it at the same target
     /// as the frame on screen (the `waiting` module); otherwise it stays
-    /// refused, or gives [`Input::Ignored`] behind keys that wait. An
-    /// auto-repeat does not wait while the same key waits. The interrupt
-    /// keys never wait, and a press does nothing while keys wait.
+    /// refused, or gives [`Input::Ignored`] behind keys that wait. An event
+    /// that means nothing (a modifier alone) never waits, nor does the
+    /// auto-repeat of a key that does not repeat (a held Enter), or of a
+    /// key that already waits. The interrupt keys never wait, and a press
+    /// does nothing while keys wait.
     ///
     /// While a text entry has the focus ([`Self::focused_entry`], MUI-048
     /// §4), the text the key typed ([`KeyEvent::text`], any script) is

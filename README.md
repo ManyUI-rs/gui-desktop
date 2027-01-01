@@ -195,8 +195,9 @@ while it aims at the same choice, row, OK, Back or command as the frame on
 screen, with the same label and enabled state; otherwise it is dropped. So
 "x" then Enter with Send already enabled sends on the next frame, but "x"
 then Primary+Enter, when "x" is what enables Send, is dropped: the frame
-shows Send, and the next press sends. A held key's auto-repeat does not
-pile up behind the frames.
+shows Send, and the next press sends. The answer the frame marks (the dot)
+must be the same too. A modifier pressed alone waits for nothing, and a
+held key's auto-repeat does not pile up behind the frames.
 
 ## Keys
 
