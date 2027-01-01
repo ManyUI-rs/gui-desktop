@@ -690,6 +690,181 @@ fn an_input_methods_text_during_a_long_paste_is_given_after_it() {
     assert_eq!(&*host.value, long_text() + "日本語!");
 }
 
+/// The window's loop (`window.rs`, `redraw`): a frame whenever the
+/// surface asks for one, then one release per presented frame, else the
+/// queued action of assistive technology; what either gives goes to the
+/// application. Until the surface asks for no frame.
+fn run_window(surface: &mut Surface, target: &mut Memory, app: &mut Editor) {
+    for _ in 0..1000 {
+        if !surface.needs_redraw() {
+            return;
+        }
+        if frame(surface, target) != Presented::Frame {
+            return;
+        }
+        let mut input = surface.release_held();
+        if input == Input::Ignored {
+            input = surface.run_queued();
+        }
+        if input != Input::Ignored {
+            app.input(surface, input);
+        }
+    }
+    panic!("the window never settled");
+}
+
+/// An application with one text area `body` on the screen `reply`, and
+/// `choices` under it: each edit applied with `apply_area` and answered
+/// with the next revision; anything else kept, and answered with nothing.
+struct Editor {
+    value: Arc<str>,
+    caret: u32,
+    revision: u64,
+    /// The area: enabled, disabled, or removed.
+    area: Option<bool>,
+    choices: Vec<&'static str>,
+    given: Vec<Input>,
+}
+
+impl Editor {
+    fn new(choices: Vec<&'static str>) -> Self {
+        Self {
+            value: Arc::from(""),
+            caret: 0,
+            revision: 1,
+            area: Some(true),
+            choices,
+            given: Vec::new(),
+        }
+    }
+
+    fn document(&self) -> Document {
+        let mut children = Vec::new();
+        if let Some(enabled) = self.area {
+            let mut body = area("body", "");
+            if let Widget::TextArea {
+                value,
+                caret,
+                anchor,
+                enabled: on,
+                ..
+            } = &mut body
+            {
+                *value = Arc::clone(&self.value);
+                *caret = self.caret;
+                *anchor = self.caret;
+                *on = enabled;
+            }
+            children.push(body);
+        }
+        children.extend(self.choices.iter().map(|id| choice(id)));
+        document("reply", children)
+            .with_revision(self.revision)
+            .with_ok()
+    }
+
+    fn show(&mut self, surface: &mut Surface) {
+        self.revision += 1;
+        surface.show(self.document()).unwrap();
+    }
+
+    fn input(&mut self, surface: &mut Surface, input: Input) {
+        match input {
+            Input::Entry(intent) => {
+                let applied =
+                    intent
+                        .edit
+                        .apply_area(&self.value, self.caret, self.caret, 262_144, 65_536);
+                self.value = applied.value;
+                self.caret = applied.caret;
+                self.show(surface);
+            }
+            Input::Redraw => {}
+            other => self.given.push(other),
+        }
+    }
+}
+
+/// `editor`'s screen on a PC, presented, with a long text on the
+/// clipboard, pasted: its first insert answered, the rest to come.
+fn pasting(editor: &mut Editor) -> (Surface, Memory) {
+    let (mut surface, target) = shown(editor.document());
+    surface.set_clipboard(Some(Box::new(Board::holding(&long_text()))));
+    let first = surface.key(letter("v", ModifiersState::CONTROL, Platform::Pc));
+    assert!(matches!(first, Input::Entry(_)), "{first:?}");
+    editor.input(&mut surface, first);
+    assert!(surface.pasting_now());
+    (surface, target)
+}
+
+#[test]
+fn what_waits_behind_a_paste_is_dropped_when_the_host_takes_the_area_away() {
+    // Disabled, then removed, by a revision while the paste arrives.
+    for area in [Some(false), None] {
+        let mut editor = Editor::new(vec!["erase", "keep"]);
+        let (mut surface, mut target) = pasting(&mut editor);
+        let first = editor.value.clone();
+        assert_eq!(surface.key(typed("x")), Input::Ignored);
+        for _ in 0..3 {
+            assert_eq!(surface.key(plain(NamedKey::Enter)), Input::Ignored);
+        }
+        editor.area = area;
+        editor.show(&mut surface);
+        run_window(&mut surface, &mut target, &mut editor);
+        // Typed for the area, nothing reaches the choices or the
+        // application: no letter, no select.
+        assert!(editor.given.is_empty(), "{area:?}: {:?}", editor.given);
+        assert_eq!(editor.value, first, "the rest of the paste dropped");
+        assert!(!surface.pasting_now());
+        assert!(!surface.needs_redraw());
+        // What is typed now acts at once.
+        assert_ne!(surface.key(plain(NamedKey::ArrowDown)), Input::Ignored);
+    }
+}
+
+#[test]
+fn what_waits_behind_a_paste_is_given_even_when_the_host_answers_cancel_with_nothing() {
+    let mut editor = Editor::new(Vec::new());
+    let (mut surface, mut target) = pasting(&mut editor);
+    for event in [plain(NamedKey::Escape), typed("a"), typed("b")] {
+        assert_eq!(surface.key(event), Input::Ignored);
+    }
+    // The host keeps the screen on Cancel: no revision, no frame of its.
+    run_window(&mut surface, &mut target, &mut editor);
+    assert_eq!(editor.given, [Input::Cancel]);
+    assert_eq!(&*editor.value, long_text() + "ab");
+    assert!(!surface.pasting_now());
+    assert!(!surface.needs_redraw());
+    // The keyboard and the pointer act at once again.
+    assert!(matches!(surface.key(typed("c")), Input::Entry(_)));
+    let node = surface.accessibility().unwrap().get("widget:body").unwrap();
+    let rect = surface
+        .shown_targets()
+        .unwrap()
+        .rect(node.target.unwrap())
+        .unwrap();
+    surface.pointer_moved(f64::from(rect.x + 2), f64::from(rect.y + 2));
+    assert_ne!(surface.button(true, 0), Input::Ignored);
+}
+
+#[test]
+fn what_waits_behind_a_paste_is_given_even_when_the_host_ignores_a_key() {
+    let mut editor = Editor::new(vec!["send"]);
+    let (mut surface, mut target) = pasting(&mut editor);
+    for event in [plain(NamedKey::Tab), typed("z"), typed("a"), typed("b")] {
+        assert_eq!(surface.key(event), Input::Ignored);
+    }
+    // Tab, the queue's own key, moves the focus off the area: the letters
+    // after it are the application's, which ignores them.
+    run_window(&mut surface, &mut target, &mut editor);
+    let keys = [Key::Letter('z'), Key::Letter('a'), Key::Letter('b')].map(Input::Key);
+    assert_eq!(editor.given, keys);
+    assert_eq!(&*editor.value, long_text());
+    assert!(!surface.pasting_now());
+    assert!(!surface.needs_redraw());
+    assert_eq!(surface.key(typed("q")), Input::Key(Key::Letter('q')));
+}
+
 #[test]
 fn primary_c_copies_the_whole_value_and_never_interrupts_in_an_area() {
     for platform in PLATFORMS {

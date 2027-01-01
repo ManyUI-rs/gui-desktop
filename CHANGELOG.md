@@ -62,7 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     behind the rest and is given after it, in the order typed, one per
     frame; the interrupt keys never wait, and a press, primary or
     secondary, or a place-naming action of assistive technology does
-    nothing then, since it names a place the rest of the paste moves. A
+    nothing then, since it names a place the rest of the paste moves.
+    When the host moves the focus or the screen meanwhile (a revision
+    that disables or removes the area), the rest of the paste and
+    everything waiting are dropped, never given to what has the focus
+    now; where the waiting keys move it themselves (Tab) is theirs. While
+    anything waits, the surface asks for a redraw after each release, so
+    that a next frame comes even when the host answers with nothing (a
+    Cancel it ignores, a key it does not use). A
     paste into a text entry is unchanged: one insert, refused
     whole when too long, never cut. Primary+C copies the whole value of
     the frame on screen as plain text (no selection in stage 1), LF line
@@ -118,7 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unchanged in an entry; keys, a second paste, a held Primary+V, an
     input method's commit and assistive technology's insert typed during
     a long paste given after it in order, and a press then doing nothing,
-    against a host applying each edit; a copy of the value; Control+C
+    against a host applying each edit; through the window's loop (one
+    release per presented frame), what waits dropped when a revision
+    disables or removes the area, and given in full when the host answers
+    a Cancel or a key with nothing; a copy of the value; Control+C
     and Cmd+C copying a public entry, with and without Copy declared, and
     an area, and Interrupt with a `SecretEntry` in the document, in a
     masked field and outside a field, Control+Q interrupting (SC-08);

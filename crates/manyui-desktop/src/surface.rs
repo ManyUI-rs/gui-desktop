@@ -343,6 +343,21 @@ pub struct Surface {
     /// What was typed while a paste was under way, in order, given after
     /// its inserts ([`Surface::release_held`]).
     waiting: VecDeque<Waiting>,
+    /// Where the focus was when the first of `waiting` was typed, then
+    /// where each one given left it: the host moving it elsewhere drops
+    /// the rest.
+    waiting_focus: Option<FocusMark>,
+}
+
+/// Where the focus is in the state keys act on: the screen, then the
+/// focused text entry or area, else the focused choice and row. A
+/// revision that keeps them keeps the mark, whatever else it changes.
+#[derive(Debug, PartialEq, Eq)]
+struct FocusMark {
+    screen: Option<String>,
+    entry: Option<String>,
+    choice: Option<String>,
+    item: Option<(String, String)>,
 }
 
 /// At most this many keys, input method commits and inserts of assistive
@@ -429,6 +444,7 @@ impl Surface {
             area: false,
             pasting: None,
             waiting: VecDeque::new(),
+            waiting_focus: None,
         })
     }
 
@@ -1208,9 +1224,10 @@ impl Surface {
     /// one revision seen per edit, and the gate takes no key between a
     /// revision shown and its frame presented. What is typed meanwhile,
     /// keys, a held Primary+V's auto-repeat and an input method's text
-    /// alike, waits behind the rest and is given after it, in order; the
-    /// interrupt keys never wait, and a press does nothing
-    /// ([`Self::button`]). Primary+C copies the whole value of the frame
+    /// alike, waits behind the rest and is given after it, in order,
+    /// unless the host moves the focus or the screen meanwhile, which
+    /// drops it all ([`Self::release_held`]); the interrupt keys never
+    /// wait, and a press does nothing ([`Self::button`]). Primary+C copies the whole value of the frame
     /// on screen as plain text (TA-31: there is no selection yet), never
     /// Interrupt there, even on a PC; Control+Q stays Interrupt.
     /// Primary+Enter is the renderer's `RasterKey::PrimaryEnter`, the
@@ -1461,7 +1478,22 @@ impl Surface {
     /// the focus on that screen; then, one at a time, what was typed while
     /// the paste was under way ([`Self::key`], [`Self::commit`]), in the
     /// order it was typed, each on the frame the one before it led to.
+    /// When the host moves the focus or the screen meanwhile (a revision
+    /// that disables or removes the area, say), the rest of the paste and
+    /// everything waiting are dropped: typed for that area, they would go
+    /// to whatever has the focus now. The focus the waiting keys move
+    /// themselves (Tab) is theirs. While anything is left, the surface asks
+    /// for a redraw ([`Self::needs_redraw`]), so that a next frame comes,
+    /// and with it the next call, even when the host answers with nothing.
     pub fn release_held(&mut self) -> Input {
+        let input = self.release_next();
+        if self.pasting_now() {
+            self.redraw = true;
+        }
+        input
+    }
+
+    fn release_next(&mut self) -> Input {
         if self.releases {
             return self.handle(RasterKey::ReleaseHeld);
         }
@@ -1469,6 +1501,34 @@ impl Surface {
             return input;
         }
         self.next_waiting()
+    }
+
+    /// Where the focus is in the state keys act on ([`FocusMark`]).
+    fn focus_mark(&self) -> FocusMark {
+        let screen = self.document().map(|d| d.screen_id().to_owned());
+        let entry = self.entry.clone();
+        let (choice, item) = if entry.is_some() {
+            (None, None)
+        } else {
+            let choice = self.focused_choice().map(str::to_owned);
+            let item = self
+                .focused_item()
+                .map(|(widget, item)| (widget.to_owned(), item.to_owned()));
+            (choice, item)
+        };
+        FocusMark {
+            screen,
+            entry,
+            choice,
+            item,
+        }
+    }
+
+    /// Drop the rest of a paste and everything waiting behind it.
+    fn drop_waiting(&mut self) {
+        self.pasting = None;
+        self.waiting.clear();
+        self.waiting_focus = None;
     }
 
     /// Whether a paste into a text area is under way: inserts of it are
@@ -1481,6 +1541,9 @@ impl Surface {
     /// `waiting` behind the paste under way; nothing past
     /// [`MAX_WAITING`].
     fn wait(&mut self, waiting: Waiting) -> Input {
+        if self.waiting.is_empty() {
+            self.waiting_focus = Some(self.focus_mark());
+        }
         if self.waiting.len() < MAX_WAITING {
             self.waiting.push_back(waiting);
         }
@@ -1488,10 +1551,11 @@ impl Surface {
     }
 
     /// The next insert of a paste into a text area, while that area of
-    /// that screen has the focus; `None` when no insert is to be given,
-    /// and the rest is dropped when the focus or the screen changed, or an
-    /// insert was not taken: given after it, the rest would not follow the
-    /// text before it.
+    /// that screen has the focus; `None` when no insert is to be given.
+    /// When the focus or the screen changed, the rest is dropped with
+    /// everything waiting behind it; when an insert was not taken, the
+    /// rest is dropped, since given after it, it would not follow the text
+    /// before it.
     fn next_paste(&mut self) -> Option<Input> {
         let mut paste = self.pasting.take()?;
         let screen = self.document().map(Document::screen_id);
@@ -1499,6 +1563,7 @@ impl Surface {
             && self.entry.as_deref() == Some(paste.widget.as_str())
             && screen == Some(paste.screen.as_str());
         if !focused {
+            self.drop_waiting();
             return None;
         }
         let key = paste.rest.pop_front()?;
@@ -1514,6 +1579,15 @@ impl Surface {
     /// next is given in the same call. A composition begun since does not
     /// hold back a key typed before it.
     fn next_waiting(&mut self) -> Input {
+        if self.waiting.is_empty() {
+            return Input::Ignored;
+        }
+        if self.waiting_focus.as_ref() != Some(&self.focus_mark()) {
+            // The host moved the focus or the screen: typed for where it
+            // was, the rest would go elsewhere.
+            self.drop_waiting();
+            return Input::Ignored;
+        }
         while let Some(waiting) = self.waiting.pop_front() {
             let input = match waiting {
                 Waiting::Key(event) => {
@@ -1526,10 +1600,13 @@ impl Surface {
                 Waiting::Commit(text) => self.commit_now(&text),
                 Waiting::Access(key, action) => self.access_action_now(&key, action),
             };
+            // Where this one left the focus is the queue's own.
+            self.waiting_focus = Some(self.focus_mark());
             if input != Input::Ignored {
                 return input;
             }
         }
+        self.waiting_focus = None;
         Input::Ignored
     }
 
@@ -1841,8 +1918,7 @@ impl Surface {
             self.wheel.reset();
             self.queued = None;
             self.drag = None;
-            self.pasting = None;
-            self.waiting.clear();
+            self.drop_waiting();
         }
     }
 
