@@ -757,3 +757,134 @@ fn a_slot_screen_binds_nothing() {
         }
     }
 }
+
+/// MUI-052, CM-17: keys typed while the frame of the menu's state is not
+/// presented (a new theme) wait for it, but the menu's Enter behind them
+/// is dropped: it would choose an entry no frame showed focused, or an
+/// entry of a menu no frame showed open.
+#[test]
+fn the_menus_enter_behind_keys_waiting_for_a_frame_is_dropped() {
+    let dark = Theme {
+        dark: true,
+        accent: None,
+    };
+    let down = named(NamedKey::ArrowDown, NONE);
+    let enter = named(NamedKey::Enter, NONE);
+    // Cut on the row, Paste on the list (SC-03).
+    let entries = [
+        (1, Some("a"), StandardCommand::Cut),
+        (2, None, StandardCommand::Paste),
+    ];
+    for (downs, row, then) in entries {
+        let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+        assert_eq!(surface.key(named(NamedKey::F10, SHIFT)), Input::Redraw);
+        frame(&mut surface, &mut target);
+        surface.set_theme(dark);
+        for _ in 0..downs {
+            assert_eq!(surface.key(down.clone()), Input::Ignored);
+        }
+        assert_eq!(surface.key(enter.clone()), Input::Ignored);
+        assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+        assert!(!surface.keys_wait());
+        // The Downs moved in the menu; shown, its Enter chooses.
+        let chosen = on(row, standard(then), 1);
+        assert_eq!(surface.key(enter.clone()), chosen, "{downs} Down");
+    }
+    // The menu closed: the Menu key opens it on that frame, and the Enter
+    // after it gives nothing.
+    let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+    surface.set_theme(dark);
+    let menu_key = named(NamedKey::ContextMenu, NONE);
+    assert_eq!(surface.key(menu_key), Input::Ignored);
+    assert_eq!(surface.key(enter.clone()), Input::Ignored);
+    assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+    assert!(surface.accessibility().unwrap().get("menu").is_some());
+    let copy = on(Some("a"), standard(StandardCommand::Copy), 1);
+    assert_eq!(surface.key(enter), copy);
+}
+
+/// The row menu open on screen, then a revision of the file list that
+/// declares no command on its rows, the same otherwise: the menu closes
+/// and the row `a` keeps the focus.
+fn menu_closed_by_a_revision(surface: &mut Surface) {
+    let rows = ["a".to_owned(), "b".to_owned(), "..".to_owned()];
+    let root = group(vec![table(&rows), choice("refresh"), choice("close")]);
+    let document = Document::new("files".into(), "Files".into(), root)
+        .unwrap()
+        .with_action("refresh")
+        .unwrap()
+        .with_action("close")
+        .unwrap()
+        .with_shortcut("refresh", F5)
+        .unwrap()
+        .with_revision(2);
+    surface.show(document).unwrap();
+    assert_eq!(surface.focused_item(), Some(("files", "a")));
+}
+
+/// MUI-068 CM-13, MUI-052: a key typed for the row menu on screen, before
+/// the frame of a revision that closed it, does nothing: Escape never
+/// leaves the screen, Down never moves the rows. Whether it waits first
+/// depends on when the state keys act on follows the revision; it is
+/// never given.
+#[test]
+fn a_key_before_the_frame_of_a_revision_closing_the_menu_does_nothing() {
+    for key in [NamedKey::Escape, NamedKey::ArrowDown] {
+        let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+        assert_eq!(surface.key(named(NamedKey::F10, SHIFT)), Input::Redraw);
+        frame(&mut surface, &mut target);
+        assert!(surface.accessibility().unwrap().get("menu").is_some());
+        menu_closed_by_a_revision(&mut surface);
+        let input = surface.key(named(key, NONE));
+        assert!(
+            !matches!(input, Input::Cancel | Input::Intent(_)),
+            "{key:?}"
+        );
+        assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+        assert!(!surface.keys_wait());
+        assert_eq!(surface.focused_item(), Some(("files", "a")), "{key:?}");
+    }
+}
+
+/// MUI-068 CM-13: a key for the open row menu that waits for a frame (a
+/// new theme) is dropped when a revision closes the menu meanwhile.
+#[test]
+fn a_key_waiting_for_the_menu_is_dropped_when_a_revision_closes_it() {
+    let dark = Theme {
+        dark: true,
+        accent: None,
+    };
+    for key in [NamedKey::Escape, NamedKey::ArrowDown] {
+        let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+        assert_eq!(surface.key(named(NamedKey::F10, SHIFT)), Input::Redraw);
+        frame(&mut surface, &mut target);
+        surface.set_theme(dark);
+        assert_eq!(surface.key(named(key, NONE)), Input::Ignored);
+        assert!(surface.keys_wait(), "{key:?}");
+        menu_closed_by_a_revision(&mut surface);
+        assert_eq!(super::tests::settle(&mut surface, &mut target), []);
+        assert!(!surface.keys_wait());
+        assert_eq!(surface.focused_item(), Some(("files", "a")), "{key:?}");
+    }
+}
+
+/// MUI-052: the person's own Escape closes the menu; a Down typed after
+/// it, before the frame of the host's next revision, waits for that frame
+/// and moves the rows.
+#[test]
+fn a_down_after_the_persons_escape_closing_the_menu_waits_and_moves() {
+    let (mut surface, mut target) = shown_on(files(), Platform::Pc);
+    assert_eq!(surface.key(named(NamedKey::F10, SHIFT)), Input::Redraw);
+    frame(&mut surface, &mut target);
+    assert_eq!(surface.key(named(NamedKey::Escape, NONE)), Input::Redraw);
+    surface.show(files().with_revision(2)).unwrap();
+    assert_eq!(
+        surface.key(named(NamedKey::ArrowDown, NONE)),
+        Input::Ignored
+    );
+    assert!(surface.keys_wait());
+    let moved = intent(ItemAction::Select("b".into()), 2);
+    assert_eq!(super::tests::settle(&mut surface, &mut target), [moved]);
+    assert!(surface.accessibility().unwrap().get("menu").is_none());
+    assert_eq!(surface.focused_item(), Some(("files", "b")));
+}

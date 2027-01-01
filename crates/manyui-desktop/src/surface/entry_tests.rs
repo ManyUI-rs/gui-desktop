@@ -364,6 +364,89 @@ fn assistive_technology_sets_the_caret_and_inserts_through_the_gate() {
     }
 }
 
+/// What the host of the form does with `input`: it keeps it, and answers
+/// an edit with the next revision at once.
+fn answer_form(surface: &mut Surface, revision: &mut u64, given: &mut Vec<Input>, input: Input) {
+    if matches!(input, Input::Ignored | Input::Redraw) {
+        return;
+    }
+    if matches!(input, Input::Entry(_)) {
+        *revision += 1;
+        surface.show(form(*revision, "ab")).unwrap();
+    }
+    given.push(input);
+}
+
+/// The window's loop (`window.rs`, `redraw`) with the host of the form:
+/// a frame whenever the surface asks for one, then one release per
+/// presented frame, else the queued action of assistive technology.
+fn run_form(
+    surface: &mut Surface,
+    target: &mut Memory,
+    revision: &mut u64,
+    given: &mut Vec<Input>,
+) {
+    for _ in 0..100 {
+        if !surface.needs_redraw() || frame(surface, target) != Presented::Frame {
+            return;
+        }
+        let mut input = surface.release_held();
+        if input == Input::Ignored {
+            input = surface.run_queued();
+        }
+        answer_form(surface, revision, given, input);
+    }
+    panic!("the window never settled");
+}
+
+/// The widgets and edits of the entry intents in `given`.
+fn edits_of(given: &[Input]) -> Vec<(&str, &TextEdit)> {
+    given
+        .iter()
+        .map(|input| match input {
+            Input::Entry(intent) => (intent.widget.as_str(), &intent.edit),
+            other => panic!("not an edit: {other:?}"),
+        })
+        .collect()
+}
+
+/// MUI-048 §5, MUI-052: an insert of assistive technology into another
+/// entry moves the focus there and waits for a frame showing it focused;
+/// a key typed meanwhile waits behind it, never dropping it. So "AT" then
+/// "y" reach `domain` in that order, with a key waiting before the insert
+/// too.
+#[test]
+fn an_insert_into_another_entry_is_never_lost_to_a_key_typed_after_it() {
+    for key_first in [false, true] {
+        let (mut surface, mut target) = shown(form(1, "ab"));
+        let mut revision = 1;
+        let mut given = Vec::new();
+        if key_first {
+            // The host's answer not presented yet: "x" waits for it, and
+            // the insert behind it.
+            revision += 1;
+            surface.show(form(revision, "ab")).unwrap();
+            assert_eq!(surface.key(typed("x")), Input::Ignored);
+        }
+        let insert_at = AccessAction::Insert("AT".into());
+        let input = surface.access_action("widget:domain", insert_at);
+        answer_form(&mut surface, &mut revision, &mut given, input);
+        let input = surface.key(typed("y"));
+        assert_eq!(input, Input::Ignored, "y waits, first key {key_first}");
+        run_form(&mut surface, &mut target, &mut revision, &mut given);
+        let mut wanted = vec![("domain", insert("AT")), ("domain", insert("y"))];
+        if key_first {
+            wanted.insert(0, ("host", insert("x")));
+        }
+        let wanted: Vec<_> = wanted
+            .iter()
+            .map(|(widget, edit)| (*widget, edit))
+            .collect();
+        assert_eq!(edits_of(&given), wanted, "first key {key_first}");
+        assert!(!surface.keys_wait());
+    }
+}
+
 #[test]
 fn a_masked_field_takes_no_action_of_assistive_technology() {
     let children = vec![masked("pass", 2), entry("host", "a")];

@@ -457,6 +457,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `deny.toml` sets `unmaintained = "all"`: `cargo deny check` reports
+  every unmaintained crate, the dependencies' too, where cargo-deny 0.22
+  reports the workspace's alone by default. It ignores, by ID and with a
+  reason, only RUSTSEC-2026-0370 (`zvariant`), RUSTSEC-2026-0371
+  (`zbus_names`) and RUSTSEC-2026-0372 (`zvariant_derive`): pulled in by
+  `accesskit` and `atspi` (the Linux accessibility bridge), with no
+  maintained version; to revisit when `accesskit` or `atspi` move off
+  them, or by 2027-04-01. Any other advisory still fails.
+- `zbus` and `zbus_macros` 5.19.3 in `Cargo.lock` (were 5.19.2), through
+  `accesskit_unix` and `atspi`, for RUSTSEC-2026-0752 (a deadlock can
+  stop a D-Bus service from answering calls). The manifests and the pins
+  are unchanged. The same update of the lock also moves six dependencies
+  from `windows-sys` 0.59 to 0.52 (`arboard`, `errno`, `os_pipe`, both
+  `rustix`, `tempfile`), and drops `windows-sys` 0.59 from it.
 - `zbus` 5.19.2 and `zvariant` 5.15.2 in `Cargo.lock` (were 5.19.1 and
   5.15.1), through `accesskit_unix` and `atspi`, for RUSTSEC-2026-0740 (one
   D-Bus message can cut a program off the bus or use up its memory) and
@@ -586,6 +600,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two faults of the wait for a frame (the `waiting` module). A key
+  typed for the row menu on screen, before the frame of a revision that
+  closes it while its row keeps the focus (the row's commands no longer
+  declared), waited and then acted outside the menu: Escape gave
+  `Input::Cancel`, and the application left the screen; Down moved the
+  rows. It now does nothing (MUI-068 CM-13), typed before that
+  revision or already waiting when it comes: where the focus is now
+  includes whether the row menu is open, and a key typed while the frame
+  on screen shows a menu the state keys act on no longer has does
+  nothing, unless the person's own key closed it (Escape, then Down,
+  waits and moves the rows). And an insert of assistive technology into
+  another entry, which moves the focus there and is given once a frame
+  shows it focused, was lost when a key followed it before that frame:
+  the key went to that entry, and dropped the insert. The insert now
+  counts as waiting: the key waits behind it, and `release_held` gives
+  the insert first ("AT" then "y", with a key waiting before the insert
+  too).
+- Keys typed faster than frames are no longer lost (MUI-022, MUI-048;
+  reported by MailClient on X11). A key or an input method's text that
+  arrived between the application's `show()` and the next presented
+  frame was refused by the gate (`GateError::NotOnScreen`) and given as
+  `Input::Refused`: typing in a text entry lost every key but one per
+  frame ("after" became "aftr"). Such a key now gives `Input::Ignored`
+  and waits: given by `Surface::release_held` after the frame, in order,
+  one per presented frame, through the gate and the renderer as if
+  pressed then (a held Enter, the KG-08a and KG-08d reveal first, edits
+  counted in flight); dropped when the host moves the focus or the
+  screen; a redraw asked while anything waits; at most `MAX_WAITING`;
+  the interrupt keys never wait; a press, and a secondary press, do
+  nothing meanwhile. This holds for every key, a list's arrows and Enter
+  included, not only a field's: a person's key never vanishes silently.
+  An insert of assistive technology waits the same way, as an input
+  method's text; its other actions do nothing meanwhile. Show, then act
+  (MUI-052): a key that acts (Enter, the row menu's Enter included, a
+  key the screen binds to a command) waits only if all of these hold,
+  checked when it is typed and again when it is given, and is dropped
+  otherwise, refused as the gate refused it, or `Input::Ignored` behind
+  keys that wait: everything waiting before it is an edit, an input
+  method's text or an insert, and nothing but edits was taken since the
+  last frame presented, so no key moved the focus, the zone or the row
+  menu (a Tab to Back or OK, a Down in the menu, the Menu key); no row
+  menu is open or opening; and the state keys act on aims it at the
+  same target as the frame on screen, the same kind (choice, row, OK,
+  Back, command), ID, label and enabled state, nothing counting as a
+  target; for Enter, the choice the frame marks as the answer (KG-07,
+  the dot, the row its accessibility tree gives as selected) is the same
+  too, compared between the frame it was typed on and the frame it is
+  given on (a revision that removes a disabled first choice, or makes an
+  action an ordinary choice, makes the cursor the answer with the same
+  ID, label and state). An event that means nothing (Control, Shift or
+  AltGr alone) never waits, nor does the auto-repeat of a key that does
+  not repeat (a held Enter): the window sends both, and they would stand
+  before the key that acts, as keys that are not edits. So "x" then
+  Enter in a text entry, with Send already enabled, still selects Send
+  on the frame of the answer to "x"; when "x" is what enables Send, the
+  Enter is dropped: the frame then shows Send enabled, and the next
+  press sends. A choice enabled or relabelled by a revision not
+  presented yet is never selected by an Enter typed before its frame. A
+  held key's auto-repeat does not wait while the same key already waits:
+  a held Down or Backspace moves one step per frame, and at most one
+  more once it is released. The queue is its own module
+  (`surface/waiting.rs`), as on the `text-area-desktop` branch. The gate
+  and the renderer are unchanged, and so are the pins. The defect dates
+  from the gate's first version (`manyui-gate` `d615274`): the surface
+  always gave that refusal to the host.
 - A wheel notch no longer loses the `need` one of its lines gives (MUI-026,
   MUI-027; reported by FileManager). `Surface::scroll` kept only the last
   line's input, so a `need` from the first or second of a notch's lines was
