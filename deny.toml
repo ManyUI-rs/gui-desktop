@@ -20,6 +20,17 @@ targets = [
 
 [advisories]
 yanked = "deny"
+# Every unmaintained crate is reported, the dependencies' too, not only
+# the workspace's (cargo-deny 0.22 reports the workspace's alone by
+# default).
+unmaintained = "all"
+# Reviewed exceptions, by ID only; any other advisory still fails.
+# Revisit when accesskit or atspi move off them, or by 2027-04-01.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, unmaintained: pulled in by accesskit/atspi (the Linux accessibility bridge); no maintained version exists; revisit when accesskit or atspi move off it, or by 2027-04-01" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, unmaintained: pulled in by accesskit/atspi (the Linux accessibility bridge); no maintained version exists; revisit when accesskit or atspi move off it, or by 2027-04-01" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, unmaintained: pulled in by accesskit/atspi (the Linux accessibility bridge); no maintained version exists; revisit when accesskit or atspi move off it, or by 2027-04-01" },
+]
 
 [licenses]
 allow = [
