@@ -457,6 +457,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `zbus` and `zbus_macros` 5.19.3 in `Cargo.lock` (were 5.19.2), through
+  `accesskit_unix` and `atspi`, for RUSTSEC-2026-0752 (a deadlock can
+  stop a D-Bus service from answering calls). The manifests and the pins
+  are unchanged. The same update of the lock also moves six dependencies
+  from `windows-sys` 0.59 to 0.52 (`arboard`, `errno`, `os_pipe`, both
+  `rustix`, `tempfile`), and drops `windows-sys` 0.59 from it.
 - `zbus` 5.19.2 and `zvariant` 5.15.2 in `Cargo.lock` (were 5.19.1 and
   5.15.1), through `accesskit_unix` and `atspi`, for RUSTSEC-2026-0740 (one
   D-Bus message can cut a program off the bus or use up its memory) and
