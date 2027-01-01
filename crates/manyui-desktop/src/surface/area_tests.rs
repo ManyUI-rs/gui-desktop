@@ -958,7 +958,7 @@ fn type_keys(
 fn keys_typed_before_the_frame_of_the_answer_wait_for_it() {
     // The application answers each edit with a new revision at once, and
     // no frame is presented between the keys: in a text area and in a
-    // single-line entry, no key is lost (as the window does when a frame
+    // single-line entry, no letter is lost (as the window does when a frame
     // is slow).
     for single in [false, true] {
         let mut editor = Editor::new(Vec::new());
@@ -1096,8 +1096,7 @@ fn an_enter_before_the_frame_enabling_its_choice_is_dropped() {
     run_window(&mut surface, &mut target, &mut editor);
     assert!(editor.given.is_empty(), "{:?}", editor.given);
     assert!(!surface.keys_wait());
-    // Typed once a frame shows it enabled, Enter selects it: as the Enter
-    // typed before would have.
+    // Typed once a frame shows it enabled, Enter selects it.
     let input = surface.key(plain(NamedKey::Enter));
     editor.input(&mut surface, input);
     run_window(&mut surface, &mut target, &mut editor);

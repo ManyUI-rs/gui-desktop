@@ -784,7 +784,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts as waiting: the key waits behind it, and `release_held` gives
   the insert first ("AT" then "y", with a key waiting before the insert
   too).
-- Keys typed faster than frames are no longer lost (MUI-022, MUI-048;
+- Text typed faster than frames is no longer lost (MUI-022, MUI-048;
   reported by MailClient on X11). A key or an input method's text that
   arrived between the application's `show()` and the next presented
   frame was refused by the gate (`GateError::NotOnScreen`) and given as
@@ -797,17 +797,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enter, the KG-08a and KG-08d reveal first, edits counted in flight);
   dropped when the host moves the focus or the screen; a redraw asked
   while anything waits; at most `MAX_WAITING`; the interrupt keys never
-  wait; a press does nothing meanwhile. This holds for every key, a
-  list's arrows and Enter included, not only a field's: a person's key
-  never vanishes silently. An insert of assistive technology waits the
-  same way, as an input method's text. Show, then act (MUI-052): a key
-  that acts (Enter outside a text area, the row menu's Enter,
-  Primary+Enter, a key the screen binds to a command) waits only if all
-  of these hold, checked when it is typed and again when it is given,
-  and is dropped otherwise, refused as the gate refused it, or
-  `Input::Ignored` behind keys that wait: everything waiting before it
-  is an edit, an input method's text or an insert, and nothing but edits
-  was taken since the last frame presented, so no key moved the focus,
+  wait; a press, and a secondary press, do nothing meanwhile. Typed text
+  (an edit, a paste, an input method's commit, an insert of assistive
+  technology) never vanishes while the focus stays where it was typed:
+  it waits, and is given in order. One exception, not fixed yet: an
+  insert of assistive technology into another entry is lost if the
+  window's focus changes before the next frame (`Surface::invalidate`
+  drops it). A key that moves (a list's arrows, Tab) waits the same way.
+  The other actions of assistive technology do nothing meanwhile. Show,
+  then act (MUI-052): a key that acts (Enter outside a text area, the
+  row menu's Enter, Primary+Enter, a key the screen binds to a command)
+  waits only if all of these hold, checked when it is typed and again
+  when it is given, and is dropped otherwise: typed, it gives
+  `Input::Refused` as the gate refused it, which the application can
+  tell the person, or `Input::Ignored` behind keys that wait; given, it
+  gives nothing. The conditions: everything waiting before it is an
+  edit, an input method's text or an insert, and nothing but edits was
+  taken since the last frame presented, so no key moved the focus,
   the zone or the row menu (a Tab to Back or OK, a Down in the menu, the
   Menu key); no row menu is open or opening; and the state keys act on
   aims it at the same target as the frame on screen, the same kind
@@ -824,8 +830,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys that are not edits. So "x" then Enter, with Send already enabled,
   still selects Send on the frame of the answer to "x"; "x" then
   Primary+Enter, when "x" is what enables Send, is dropped: the frame
-  then shows Send enabled, and the next press sends. A choice enabled or
-  relabelled by a revision not presented yet is never selected by an
+  then shows Send enabled, and the next press sends. Down then Enter on
+  a table, the Enter typed before the frame of the host's answer to
+  Down, drops the Enter (`Input::Refused`), and the next Enter opens the
+  row now shown. A choice enabled or relabelled by a revision not
+  presented yet is never selected by an
   Enter typed before its frame. A held key's auto-repeat does not wait
   while the same key already waits, during a paste too: a held Down or
   Backspace moves one step per frame, and at most one more once it is

@@ -15,11 +15,22 @@
 //! tested against. Keys and clicks therefore act only on the frame
 //! presented (MUI-022, MUI-052, MUI-053). On a desktop, `Ok` means the
 //! buffer was committed to the compositor: the closest point a client can
-//! observe. A key typed between a document shown and its frame presented
-//! is not lost: it waits for that frame and acts on it
-//! ([`Surface::release_held`]), but a key that acts, such as Enter, waits
-//! only behind edits and while it aims at what the frame on screen shows
-//! (the `waiting` module); a click there does nothing.
+//! observe. Text typed between a document shown and its frame presented
+//! (an edit, a paste, an input method's commit, an insert of assistive
+//! technology) is not lost while the focus stays where it was typed: it
+//! waits for that frame and is given in order ([`Surface::release_held`]),
+//! as a key that moves (an arrow, Tab) is. One exception, not fixed yet:
+//! an insert of assistive technology into another entry is lost if the
+//! window's focus changes before the next frame ([`Surface::invalidate`]).
+//! A key that acts (Enter outside a text area, the row menu's Enter,
+//! Primary+Enter, a key the screen binds to a command) waits only behind
+//! edits and while it aims at the target the frame on screen shows (the
+//! `waiting` module); otherwise it is dropped: the application gets
+//! [`Input::Refused`], which it can tell the person, or [`Input::Ignored`]
+//! when the key was typed behind keys that wait. So Down then Enter on a
+//! table, the Enter typed before the frame of the host's answer to Down,
+//! drops the Enter, and the next Enter opens the row now shown. A click
+//! there does nothing.
 //!
 //! # Text entries (MUI-048)
 //!
@@ -1192,12 +1203,19 @@ impl Surface {
     /// outside a text area, the row menu's Enter, Primary+Enter, a
     /// command's key) waits only behind edits, with no row menu open or
     /// opening, and while the state keys act on aims it at the same target
-    /// as the frame on screen (the `waiting` module); otherwise it stays
-    /// refused, or gives [`Input::Ignored`] behind keys that wait. An event
-    /// that means nothing (a modifier alone) never waits, nor does the
-    /// auto-repeat of a key that does not repeat (a held Enter), or of a
-    /// key that already waits. The interrupt keys never wait, and a press
-    /// does nothing while keys wait.
+    /// as the frame on screen (the `waiting` module); otherwise it is
+    /// dropped: it stays refused ([`Input::Refused`]), which the
+    /// application can tell the person, or gives [`Input::Ignored`] behind
+    /// keys that wait, and nothing when it is dropped as it is given. So
+    /// Down then Enter on a table, the Enter typed before the frame of the
+    /// host's answer to Down, drops the Enter: the next Enter opens the row
+    /// now shown. Typed text (a paste included) and a key that moves are
+    /// dropped only when the host moves the focus or the screen meanwhile,
+    /// or when `MAX_WAITING` keys already wait. An event that means nothing
+    /// (a modifier alone) never waits, nor does the auto-repeat of a key
+    /// that does not repeat (a held Enter), or of a key that already waits.
+    /// The interrupt keys never wait, and a press does nothing while keys
+    /// wait.
     ///
     /// While a text entry has the focus ([`Self::focused_entry`], MUI-048
     /// §4), the text the key typed ([`KeyEvent::text`], any script) is
@@ -1504,14 +1522,14 @@ impl Surface {
     /// was typed while the paste was under way, and any key, input
     /// method's text or insert of assistive technology given before the
     /// frame of the state keys act on was on screen (the host's answer to
-    /// the key before it not presented yet), which the gate refuses
-    /// (`GateError::NotOnScreen`) and would otherwise lose. In the order
-    /// typed, each on the frame the one before it led to, through the gate
-    /// and the renderer's rules as if pressed then: a held Enter, the
-    /// KG-08a and KG-08d reveal first, an edit's count in flight. A key
-    /// that acts (Enter outside a text area, the row menu's Enter,
-    /// Primary+Enter, a command's key) is checked again before it is
-    /// given, and dropped unless only edits were taken since the frame
+    /// the key before it not presented yet), which the gate refused
+    /// (`GateError::NotOnScreen`) and which waited ([`Self::key`] says
+    /// which wait). In the order typed, each on the frame the one before
+    /// it led to, through the gate and the renderer's rules as if pressed
+    /// then: a held Enter, the KG-08a and KG-08d reveal first, an edit's
+    /// count in flight. A key that acts (Enter outside a text area, the
+    /// row menu's Enter, Primary+Enter, a command's key) is checked again
+    /// before it is given, and dropped unless only edits were taken since the frame
     /// presented, no row menu is open, and it aims at the target it aimed
     /// at in the frame the person saw when typing it: same kind, ID, label
     /// and enabled state (the `waiting` module). It was pressed for that

@@ -1,23 +1,28 @@
 // SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
 // SPDX-License-Identifier: MIT
 
-//! What is typed before it can act waits, in order: the inserts of a
-//! paste into a text area (MUI-059 TA-13), given one per presented frame,
-//! then the keys, input method commits and inserts of assistive
-//! technology typed during such a paste, or before the frame of the state
-//! keys act on is on screen (the host's answer to the key before, say),
-//! which the gate refuses (`GateError::NotOnScreen`) and would otherwise
-//! lose. [`Surface::release_held`] gives them once that frame is
+//! What is typed before it can act waits, in order, or is dropped: the
+//! inserts of a paste into a text area (MUI-059 TA-13), given one per
+//! presented frame, then the keys, input method commits and inserts of
+//! assistive technology typed during such a paste, or before the frame of
+//! the state keys act on is on screen (the host's answer to the key
+//! before, say), which the gate refuses (`GateError::NotOnScreen`).
+//! [`Surface::release_held`] gives what waits once that frame is
 //! presented, each on the frame the one before it led to.
 //!
-//! An edit (text, Backspace, Delete, a caret key, a paste, a copy, an
+//! Typed text never vanishes while the focus stays where it was typed:
+//! an edit (text, Backspace, Delete, a caret key, a paste, a copy, an
 //! input method's commit, an insert of assistive technology into the
-//! focused entry) always waits: it is relative, and applies to the value
-//! the host holds when it is given. A key that acts ([`Acting`]: Enter
-//! outside a text area, the row menu's Enter, Primary+Enter, a key the
-//! screen binds to a command) waits only while all of these hold, checked
-//! when it is typed and again when it is given; otherwise it is dropped
-//! (MUI-052: show, then act):
+//! focused entry) always waits, and is given in order: it is relative,
+//! and applies to the value the host holds when it is given. A key that
+//! moves (an arrow, Tab) waits the same way. One exception, not fixed
+//! yet: an insert of assistive technology into another entry, kept until
+//! a frame shows that entry focused, is lost if the window's focus
+//! changes first ([`Surface::invalidate`]). A key that acts ([`Acting`]:
+//! Enter outside a text area, the row menu's Enter, Primary+Enter, a key
+//! the screen binds to a command) waits only while all of these hold,
+//! checked when it is typed and again when it is given (MUI-052: show,
+//! then act):
 //!
 //! - everything waiting before it is an edit, and nothing but edits was
 //!   taken since the last frame presented: no key moved the focus, the
@@ -31,6 +36,15 @@
 //!   the frame on screen when the key is typed and from the frame
 //!   presented when it is given, since the state keys act on has no tree
 //!   before its frame is drawn.
+//!
+//! Otherwise it is dropped. Dropped when typed, it gives
+//! [`Input::Refused`], as the gate gave it, which the application can
+//! tell the person, or [`Input::Ignored`] when it was typed behind keys
+//! that wait; dropped when given, it gives nothing. So Down then Enter on
+//! a table, the Enter typed before the frame of the host's answer to
+//! Down, drops the Enter: Down is no edit, and moved the focus off the
+//! row the frame on screen shows. The next Enter opens the row now
+//! shown.
 //!
 //! An event that means nothing (Control, Shift or AltGr alone: no key, no
 //! command, no text), and the auto-repeat of a key that does not repeat

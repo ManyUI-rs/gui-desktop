@@ -187,17 +187,27 @@ the damage into the window's next buffer and presents it. Only when
 `ControllerGate::presented`, and only then do clicks hit that frame's
 targets. On a desktop, `Ok` means the buffer was committed to the
 compositor: the closest point a client can observe. Keys and clicks act
-only on the frame presented (MUI-022, MUI-052). A key typed before that
-frame is on screen is not lost: it waits, and acts on the frame once
-presented, in order; a click then does nothing. Enter, Primary+Enter or a
-shortcut waits only behind edits, with no row menu open or opening, and
-while it aims at the same choice, row, OK, Back or command as the frame on
-screen, with the same label and enabled state; otherwise it is dropped. So
-"x" then Enter with Send already enabled sends on the next frame, but "x"
-then Primary+Enter, when "x" is what enables Send, is dropped: the frame
-shows Send, and the next press sends. The answer the frame marks (the dot)
-must be the same too. A modifier pressed alone waits for nothing, and a
-held key's auto-repeat does not pile up behind the frames.
+only on the frame presented (MUI-022, MUI-052). Text typed before that
+frame is on screen (an edit, a paste, an input method's commit, an
+insert of assistive technology) is not lost while the focus stays where
+it was typed: it waits, and is given on the frame once presented, in
+order, as a key that moves (an arrow, Tab) is; a click then does
+nothing. One exception, not fixed yet: an insert of assistive technology
+into another entry is lost if the window's focus changes before the
+next frame. A key that acts (Enter outside a text area, the row menu's
+Enter, Primary+Enter, a key bound to a command) waits only behind edits,
+with no row menu open or opening, and while it aims at the same choice,
+row, OK, Back or command as the frame on screen, with the same label and
+enabled state. Otherwise it is dropped, and the application gets
+`Input::Refused`, which it can tell the person, or `Input::Ignored` when
+the key was typed behind keys that wait. So Down then Enter on a table,
+the Enter typed before the frame of the host's answer to Down, drops the
+Enter, and the next Enter opens the row now shown. "x" then Enter with
+Send already enabled sends on the next frame, but "x" then
+Primary+Enter, when "x" is what enables Send, is dropped: the frame
+shows Send, and the next press sends. The answer the frame marks (the
+dot) must be the same too. A modifier pressed alone waits for nothing,
+and a held key's auto-repeat does not pile up behind the frames.
 
 ## Keys
 

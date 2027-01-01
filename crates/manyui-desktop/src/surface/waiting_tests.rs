@@ -224,7 +224,7 @@ fn type_keys(
 #[test]
 fn keys_typed_before_the_frame_of_the_answer_wait_for_it() {
     // The application answers each edit with a new revision at once, and
-    // no frame is presented between the keys: no key is lost, as when the
+    // no frame is presented between the keys: no letter is lost, as when the
     // window's frames are slow.
     let mut editor = Editor::new(Vec::new());
     let (mut surface, mut target) = shown(editor.document());
@@ -352,8 +352,7 @@ fn an_enter_before_the_frame_enabling_its_choice_is_dropped() {
     run_window(&mut surface, &mut target, &mut editor);
     assert!(editor.given.is_empty(), "{:?}", editor.given);
     assert!(!surface.keys_wait());
-    // Typed once a frame shows it enabled, Enter selects it: as the Enter
-    // typed before would have.
+    // Typed once a frame shows it enabled, Enter selects it.
     let input = surface.key(plain(NamedKey::Enter));
     editor.input(&mut surface, input);
     run_window(&mut surface, &mut target, &mut editor);
