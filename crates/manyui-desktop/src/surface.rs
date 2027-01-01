@@ -1521,9 +1521,13 @@ impl Surface {
     /// that disables or removes the area, say), the rest of the paste and
     /// everything waiting are dropped: typed for where the focus was, they
     /// would go to whatever has it now. The focus the waiting keys move
-    /// themselves (Tab) is theirs. While anything is left, the surface asks
-    /// for a redraw ([`Self::needs_redraw`]), so that a next frame comes,
-    /// and with it the next call, even when the host answers with nothing.
+    /// themselves (Tab) is theirs. A revision that closes the row menu
+    /// moves the focus out of it (MUI-068 CM-13). An insert of assistive
+    /// technology into another entry, waiting for a frame that shows it
+    /// focused, is given first ([`Self::run_queued`]): what was typed after
+    /// it waits behind it. While anything is left, the surface asks for a
+    /// redraw ([`Self::needs_redraw`]), so that a next frame comes, and
+    /// with it the next call, even when the host answers with nothing.
     pub fn release_held(&mut self) -> Input {
         let input = self.release_next();
         if self.keys_wait() {

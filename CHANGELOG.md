@@ -743,6 +743,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two faults of the wait for a frame (the `waiting` module). A key
+  typed for the row menu on screen, before the frame of a revision that
+  closes it while its row keeps the focus (the row's commands no longer
+  declared), waited and then acted outside the menu: Escape gave
+  `Input::Cancel`, and the application left the screen; Down moved the
+  rows. It now does nothing (MUI-068 CM-13), typed before that
+  revision or already waiting when it comes: where the focus is now
+  includes whether the row menu is open, and a key typed while the frame
+  on screen shows a menu the state keys act on no longer has does
+  nothing, unless the person's own key closed it (Escape, then Down,
+  waits and moves the rows). And an insert of assistive technology into
+  another entry, which moves the focus there and is given once a frame
+  shows it focused, was lost when a key followed it before that frame:
+  the key went to that entry, and dropped the insert. The insert now
+  counts as waiting: the key waits behind it, and `release_held` gives
+  the insert first ("AT" then "y", with a key waiting before the insert
+  too).
 - Keys typed faster than frames are no longer lost (MUI-022, MUI-048;
   reported by MailClient on X11). A key or an input method's text that
   arrived between the application's `show()` and the next presented

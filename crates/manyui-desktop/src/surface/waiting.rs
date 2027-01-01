@@ -49,7 +49,12 @@
 //! disables or removes the area, say) drops the rest of a paste and
 //! everything waiting: typed for where the focus was, they would go to
 //! whatever has it now. The focus the waiting keys move themselves (Tab)
-//! is theirs.
+//! is theirs. A revision that closes the row menu moves the focus out of
+//! it, whatever row keeps it: a key typed for that menu does nothing
+//! (MUI-068 CM-13). An insert of assistive technology into another
+//! entry, which moves the focus there and waits for a frame showing it
+//! focused ([`Surface::run_queued`]), counts as waiting: what is typed
+//! after it waits behind it.
 
 use std::collections::VecDeque;
 
@@ -121,14 +126,17 @@ pub(super) struct Paste {
 }
 
 /// Where the focus is in the state keys act on: the screen, then the
-/// focused text entry or area, else the focused choice and row. The host
-/// moving it drops what waits.
+/// focused text entry or area, else the focused choice and row, and
+/// whether the row menu is open. The host moving it drops what waits.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FocusMark {
     screen: Option<String>,
     entry: Option<String>,
     choice: Option<String>,
     item: Option<(String, String)>,
+    /// The row menu is open: a revision closing it moves the focus out of
+    /// it, whatever row keeps it (CM-13).
+    menu: bool,
 }
 
 /// How a key that waits acts, and on what, in the frame on screen when
@@ -422,6 +430,7 @@ impl Surface {
             entry,
             choice,
             item,
+            menu: self.menu,
         }
     }
 
@@ -448,8 +457,19 @@ impl Surface {
     /// to be given, or keys, input method commits or inserts of assistive
     /// technology typed during a paste or before a frame was on screen
     /// still wait. What is typed now waits behind them.
+    ///
+    /// An insert of assistive technology into another entry, which moved
+    /// the focus there and is given once a frame shows it focused
+    /// ([`Surface::run_queued`]), counts as waiting: a key typed meanwhile
+    /// waits behind it, and would otherwise drop it.
     pub(super) fn keys_wait(&self) -> bool {
-        self.pasting.is_some() || !self.waiting.is_empty()
+        self.pasting.is_some() || !self.waiting.is_empty() || self.insert_queued()
+    }
+
+    /// Whether an insert of assistive technology waits for a frame that
+    /// shows its entry focused ([`Surface::run_queued`]).
+    fn insert_queued(&self) -> bool {
+        matches!(self.queued, Some((_, AccessAction::Insert(_))))
     }
 
     /// Whether `event` edits the focused text entry or area: text,
@@ -490,6 +510,14 @@ impl Surface {
     pub(super) fn wait_key(&mut self, event: KeyEvent, dropped: Input) -> Input {
         if event.key.is_none() && event.command.is_none() && event.text.is_none() {
             return Input::Ignored;
+        }
+        // The frame on screen shows the row menu open, and a revision not
+        // presented yet closed it: the key was meant for that menu, and
+        // does nothing (CM-13). After the person's own key that closed it
+        // (Escape), the next ones are theirs.
+        let shown_menu = self.shown_view.as_ref().is_some_and(|view| view.menu);
+        if shown_menu && !self.menu && !self.moved_unseen {
+            return dropped;
         }
         let edit = self.edits(&event);
         if event.repeat && !edit && !event.key.is_some_and(Key::repeats) {
@@ -625,6 +653,14 @@ impl Surface {
     /// is on screen waits for it. A composition begun since does not hold
     /// back a key typed before it.
     pub(super) fn next_waiting(&mut self) -> Input {
+        if self.insert_queued() {
+            // The insert into another entry first, where it moved the
+            // focus: what was typed after it is for that entry.
+            let input = self.run_queued();
+            if input != Input::Ignored {
+                return input;
+            }
+        }
         if self.waiting.is_empty() {
             return Input::Ignored;
         }
