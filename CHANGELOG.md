@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Text areas (MUI-059 stage 1, part 2b), on `manyui-raster`'s drawing,
   height, scrolling and keys (part 2a). **Pins:** `manyui-raster` at
-  `f3ad835` (branch `area-host-api`, on `text-area-stage1`, in review:
-  `RasterKey::PrimaryEnter`, `RasterPage::caret` and the KG-08d exemption
-  of a default cursor) and `manyui-core` and
+  `fd20cec` (branch `area-host-api`, on `text-area-stage1`, in review:
+  `RasterKey::PrimaryEnter`, `RasterPage::caret` and KG-08e as narrowed
+  on 2027-01-01) and `manyui-core` and
   `manyui-gate` at `manyui-rs` main `03069fe`, which merges part 1; the
   lock holds one `manyui-core` and one `manyui-raster`. The pins move to
   the merged mains once the raster's `area-host-api` is merged. Every key below
@@ -38,7 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     in a text entry alike: on a screen marked `with_ok()` holding no
     `SecretEntry` (MK-06), the act of Enter in a text entry, with all its
     guards (the first choice, or a cursor the person put on a choice,
-    shown first when not seen, `Input::Confirm` without choices); held
+    shown first when not seen, `Input::Confirm` without choices). After a
+    revision, KG-08e as narrowed, the renderer's: a cursor nobody chose,
+    placed while nothing answered (on nothing, an action or a disabled
+    choice), goes to the new first enabled choice while a field or OK has
+    the focus, and the first press takes it at once (a reply whose Send a
+    revision enabled sends on the first Primary+Enter); when a choice
+    already answered and a revision puts another first, that is a KG-08d
+    move, and the first press only shows the new target. Held
     while edits are in flight, given by `Surface::release_held` once they
     are answered, dropped by an edit or a focus move. Nothing elsewhere:
     the surface does not send it on a screen not marked OK, with a masked

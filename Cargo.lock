@@ -1124,7 +1124,7 @@ dependencies = [
 [[package]]
 name = "manyui-raster"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=f3ad8351f650d97928645f4b0669ec91e090790f#f3ad8351f650d97928645f4b0669ec91e090790f"
+source = "git+https://github.com/ManyUI-rs/manyui-raster.git?rev=fd20ceca30706b746f8e4173b947b6a0e05805b5#fd20ceca30706b746f8e4173b947b6a0e05805b5"
 dependencies = [
  "harfrust",
  "manyui-cli",
