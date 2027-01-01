@@ -189,8 +189,14 @@ targets. On a desktop, `Ok` means the buffer was committed to the
 compositor: the closest point a client can observe. Keys and clicks act
 only on the frame presented (MUI-022, MUI-052). A key typed before that
 frame is on screen is not lost: it waits, and acts on the frame once
-presented, in order; a click then does nothing, and Enter or a shortcut
-pressed for a focus the screen does not show yet is still refused.
+presented, in order; a click then does nothing. Enter, Primary+Enter or a
+shortcut waits only behind edits, with no row menu open or opening, and
+while it aims at the same choice, row, OK, Back or command as the frame on
+screen, with the same label and enabled state; otherwise it is dropped. So
+"x" then Enter with Send already enabled sends on the next frame, but "x"
+then Primary+Enter, when "x" is what enables Send, is dropped: the frame
+shows Send, and the next press sends. A held key's auto-repeat does not
+pile up behind the frames.
 
 ## Keys
 

@@ -581,3 +581,85 @@ fn the_application_reveals_the_cursor_before_acting_itself() {
     assert!(!surface.reveal_focused_choice(), "already seen");
     assert_eq!(surface.focused_choice(), Some("c59"));
 }
+
+/// The window's loop (`window.rs`, `redraw`) with a host that answers
+/// nothing: a frame whenever the surface asks for one, then one release
+/// per presented frame, else the queued action of assistive technology.
+/// What they gave, but redraws.
+pub(super) fn settle(surface: &mut Surface, target: &mut Memory) -> Vec<Input> {
+    let mut given = Vec::new();
+    for _ in 0..100 {
+        if !surface.needs_redraw() || frame(surface, target) != Presented::Frame {
+            return given;
+        }
+        let mut input = surface.release_held();
+        if input == Input::Ignored {
+            input = surface.run_queued();
+        }
+        if !matches!(input, Input::Ignored | Input::Redraw) {
+            given.push(input);
+        }
+    }
+    panic!("the window never settled");
+}
+
+/// A list of `a` and `b` with OK and Back, at `revision`.
+fn with_ok_and_back(revision: u64) -> Document {
+    choices().with_ok().with_back().with_revision(revision)
+}
+
+#[test]
+fn an_enter_behind_a_tab_waiting_for_a_frame_is_dropped() {
+    // MUI-052: the list has the focus, a revision is shown and not
+    // presented yet; Tab waits for its frame, and the Enter typed after it
+    // would act on OK or Back, which no frame showed focused.
+    for (tabs, then) in [(1, Input::Cancel), (2, select("a"))] {
+        let mut surface = surface(with_ok_and_back(1));
+        let mut target = Memory::new(2);
+        frame(&mut surface, &mut target);
+        surface.show(with_ok_and_back(2)).unwrap();
+        for _ in 0..tabs {
+            assert_eq!(surface.key(key(Key::NextZone)), Input::Ignored);
+        }
+        assert_eq!(surface.key(key(Key::Activate)), Input::Ignored);
+        // The Tabs move the focus on the frames; the Enter gives nothing.
+        assert_eq!(settle(&mut surface, &mut target), [], "{tabs} Tab");
+        assert!(!surface.keys_wait());
+        assert_eq!(surface.focused_choice(), Some("a"), "the cursor");
+        // Typed now, on the frame showing where the focus went, it acts.
+        assert_eq!(surface.key(key(Key::Activate)), then, "{tabs} Tab");
+    }
+}
+
+#[test]
+fn an_enter_before_the_frame_of_a_relabelled_choice_is_dropped() {
+    // The same choice, a new label: what the person saw is not what Enter
+    // would act on.
+    let labelled = |label: &str, revision| {
+        let go = Widget::Choice(Choice {
+            id: "go".into(),
+            label: label.into(),
+            enabled: true,
+        });
+        document("s", vec![go, choice("b")]).with_revision(revision)
+    };
+    let mut surface = surface(labelled("Continue", 1));
+    let mut target = Memory::new(2);
+    frame(&mut surface, &mut target);
+    surface.show(labelled("Erase the disk", 2)).unwrap();
+    assert_eq!(
+        surface.key(key(Key::Activate)),
+        Input::Refused(GateError::NotOnScreen)
+    );
+    assert_eq!(settle(&mut surface, &mut target), []);
+    assert!(!surface.keys_wait());
+    // Shown, it acts.
+    assert_eq!(surface.key(key(Key::Activate)), select("go"));
+    // The same label and state: the Enter waits, and acts on that frame.
+    let mut surface = self::surface(labelled("Continue", 1));
+    let mut target = Memory::new(2);
+    frame(&mut surface, &mut target);
+    surface.show(labelled("Continue", 2)).unwrap();
+    assert_eq!(surface.key(key(Key::Activate)), Input::Ignored);
+    assert_eq!(settle(&mut surface, &mut target), [select("go")]);
+}

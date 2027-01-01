@@ -725,7 +725,18 @@ struct Editor {
     /// A single-line text entry `body` instead of the area.
     single: bool,
     choices: Vec<&'static str>,
+    /// When its choices are enabled.
+    enabled: Enabled,
     given: Vec<Input>,
+}
+
+/// When an [`Editor`]'s choices are enabled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Enabled {
+    Always,
+    Never,
+    /// While the value is not empty, as a Send button.
+    WithText,
 }
 
 impl Editor {
@@ -737,6 +748,7 @@ impl Editor {
             area: Some(true),
             single: false,
             choices,
+            enabled: Enabled::Always,
             given: Vec::new(),
         }
     }
@@ -773,7 +785,18 @@ impl Editor {
             }
             children.push(body);
         }
-        children.extend(self.choices.iter().map(|id| choice(id)));
+        let enabled = match self.enabled {
+            Enabled::Always => true,
+            Enabled::Never => false,
+            Enabled::WithText => !self.value.is_empty(),
+        };
+        children.extend(self.choices.iter().map(|id| {
+            let mut widget = choice(id);
+            if let Widget::Choice(choice) = &mut widget {
+                choice.enabled = enabled;
+            }
+            widget
+        }));
         document("reply", children)
             .with_revision(self.revision)
             .with_ok()
@@ -1045,6 +1068,133 @@ fn an_enter_typed_before_the_frame_acts_on_it_in_an_entry_on_a_screen_marked_ok(
         !matches!(input, Input::Ignored | Input::Refused(_)),
         "{input:?}"
     );
+}
+
+/// `Select` of `choice` on the screen `reply`.
+fn chosen(choice: &str) -> Input {
+    Input::Select(Select {
+        screen_id: "reply".into(),
+        choice_id: choice.into(),
+    })
+}
+
+#[test]
+fn an_enter_before_the_frame_enabling_its_choice_is_dropped() {
+    // MUI-052: the entry has the focus and its only choice is disabled; a
+    // revision enables it, and Enter is typed before its frame. The frame
+    // on screen shows no choice Enter could select: nothing is selected.
+    let mut editor = Editor::new(vec!["erase"]);
+    editor.single = true;
+    editor.enabled = Enabled::Never;
+    let (mut surface, mut target) = shown(editor.document());
+    editor.enabled = Enabled::Always;
+    editor.show(&mut surface);
+    assert_eq!(
+        surface.key(plain(NamedKey::Enter)),
+        Input::Refused(GateError::NotOnScreen)
+    );
+    run_window(&mut surface, &mut target, &mut editor);
+    assert!(editor.given.is_empty(), "{:?}", editor.given);
+    assert!(!surface.keys_wait());
+    // Typed once a frame shows it enabled, Enter selects it: as the Enter
+    // typed before would have.
+    let input = surface.key(plain(NamedKey::Enter));
+    editor.input(&mut surface, input);
+    run_window(&mut surface, &mut target, &mut editor);
+    assert_eq!(editor.given, [chosen("erase")]);
+}
+
+#[test]
+fn primary_enter_before_the_frame_of_the_edit_that_enables_send_is_dropped() {
+    // In an area on a screen marked OK: "x" then Primary+Enter, typed
+    // before the frame of the answer to "x". Send already enabled, it
+    // waits and sends on that frame; enabled by "x" itself, it is dropped,
+    // the frame then shows Send, and the next press sends.
+    for (before, enabled) in [("hello", true), ("", false)] {
+        let mut editor = Editor::new(vec!["send"]).holding(before);
+        editor.enabled = Enabled::WithText;
+        let (mut surface, mut target) = shown(editor.document());
+        let input = surface.key(typed("x"));
+        editor.input(&mut surface, input);
+        let send = named(NamedKey::Enter, ModifiersState::CONTROL, Platform::Pc);
+        let waits = surface.key(send.clone());
+        run_window(&mut surface, &mut target, &mut editor);
+        assert_eq!(&*editor.value, before.to_owned() + "x");
+        if enabled {
+            assert_eq!(waits, Input::Ignored);
+            assert_eq!(editor.given, [chosen("send")]);
+        } else {
+            assert_eq!(waits, Input::Refused(GateError::NotOnScreen));
+            assert!(editor.given.is_empty(), "{:?}", editor.given);
+            let input = surface.key(send);
+            editor.input(&mut surface, input);
+            run_window(&mut surface, &mut target, &mut editor);
+            assert_eq!(editor.given, [chosen("send")]);
+        }
+    }
+}
+
+#[test]
+fn a_held_key_never_runs_ahead_of_the_frames() {
+    // Two auto-repeats to a frame, each step answered with a revision at
+    // once: a held Down or Backspace gives one step per frame, and once
+    // released, at most one more.
+    const FRAMES: u64 = 30;
+    let lines: String = (0..100).map(|line| format!("line {line}\n")).collect();
+    for held in [NamedKey::ArrowDown, NamedKey::Backspace] {
+        let mut editor = Editor::new(Vec::new()).holding(&lines);
+        if held == NamedKey::ArrowDown {
+            editor.caret = 0;
+        }
+        let (mut surface, mut target) = shown(editor.document());
+        let start = editor.revision;
+        let mut event = plain(held);
+        let input = surface.key(event.clone());
+        editor.input(&mut surface, input);
+        event.repeat = true;
+        for _ in 0..FRAMES {
+            for _ in 0..2 {
+                let input = surface.key(event.clone());
+                assert!(!matches!(input, Input::Refused(_)), "{input:?}");
+                if input != Input::Ignored {
+                    editor.input(&mut surface, input);
+                }
+            }
+            window_turn(&mut surface, &mut target, &mut editor);
+        }
+        let held_for = editor.revision - start;
+        assert!(held_for > FRAMES / 2, "{held:?}: {held_for} steps");
+        assert!(held_for <= FRAMES + 2, "{held:?}: {held_for} steps");
+        event.pressed = false;
+        event.repeat = false;
+        assert_eq!(surface.key(event), Input::Ignored);
+        let released = editor.revision;
+        run_window(&mut surface, &mut target, &mut editor);
+        let after = editor.revision - released;
+        assert!(after <= 1, "{held:?}: {after} steps after the key went up");
+        assert!(!surface.keys_wait());
+        assert!(editor.given.is_empty(), "{:?}", editor.given);
+    }
+}
+
+#[test]
+fn an_insert_of_assistive_technology_before_the_frame_waits_for_it() {
+    // Into the focused area or entry, given before the frame of the answer
+    // to the key before: it waits, as typed text does, in its turn.
+    for single in [false, true] {
+        let mut editor = Editor::new(vec!["send"]);
+        editor.single = single;
+        let (mut surface, mut target) = shown(editor.document());
+        let input = surface.key(typed("a"));
+        editor.input(&mut surface, input);
+        let insert = AccessAction::Insert("b".into());
+        assert_eq!(surface.access_action("widget:body", insert), Input::Ignored);
+        assert_eq!(surface.key(typed("c")), Input::Ignored);
+        run_window(&mut surface, &mut target, &mut editor);
+        assert_eq!(&*editor.value, "abc", "single line: {single}");
+        assert!(editor.given.is_empty(), "{:?}", editor.given);
+        assert!(!surface.keys_wait());
+    }
 }
 
 #[test]
